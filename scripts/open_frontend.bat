@@ -1,7 +1,7 @@
 @echo off
 echo Opening Train IVR Frontend...
 echo.
-cd frontend
+cd /d "%~dp0..\frontend"
 start index.html
 echo.
 echo Frontend should open in your default browser.

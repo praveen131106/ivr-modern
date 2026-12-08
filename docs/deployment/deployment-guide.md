@@ -36,14 +36,14 @@ Follow the interactive prompts to link and deploy your project instantly.
 2. **Start Backend Server:**
    ```bash
    # Windows
-   start_backend.bat
+   scripts\start_backend.bat
 
    # Linux/Mac
-   ./start_backend.sh
+   ./scripts/start_backend.sh
    ```
 
 3. **Open Web Frontend:**
-   - Double-click `open_frontend.bat` or open `frontend/index.html` in your browser.
+   - Double-click `scripts/open_frontend.bat` or open `frontend/index.html` in your browser.
 
 ---
 

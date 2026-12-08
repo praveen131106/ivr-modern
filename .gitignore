@@ -24,7 +24,7 @@ wheels/
 *.egg
 
 # Backend Call Logs & Log files
-backend/logs/*.json
+backend/logs/
 *.log
 
 # Pytest & Coverage
@@ -57,3 +57,7 @@ node_modules/
 
 # Personal study guide (kept local only)
 PROJECT_GUIDE.md
+
+# Local virtualenvs and Vercel CLI state
+.venv/
+.vercel/
