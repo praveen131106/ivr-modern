@@ -1,534 +1,891 @@
 /**
- * Train IVR System - Frontend JavaScript Controller
- * Barge-in Speech Interruption, Hands-Free Voice Control (STT & TTS), Direct Typing & Gemini AI status.
+ * Signal Box — Conversational Train Enquiry IVR (frontend controller)
+ *
+ * Responsibilities
+ *  - Call lifecycle (start / input / end) against the FastAPI backend
+ *  - Request queue so every turn carries the latest signed session token
+ *  - Three input channels: voice (Web Speech API), text, DTMF keypad
+ *  - Digit-entry buffering for PNR / train numbers (like a real IVR: type, then #)
+ *  - Text-to-speech with barge-in and self-echo filtering
+ *  - Rich result cards, departure-board menu, ticket wallet, transcript export
+ *
  * Author: Praveen (Conversational IVR Modernization Framework)
  */
+(() => {
+  "use strict";
 
-// Dynamic API URL determination (defaults to local backend if running locally)
-const isLocalhost = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1" || window.location.protocol === "file:";
-const API_BASE_URL = window.IVR_API_URL || (isLocalhost ? "http://127.0.0.1:8000" : "");
+  // ------------------------------------------------------------------ config
+  const isLocal = ["localhost", "127.0.0.1", ""].includes(location.hostname) || location.protocol === "file:";
+  const API = window.IVR_API_URL || (isLocal && location.port !== "8000" ? "http://127.0.0.1:8000" : "");
 
-// State variables
-let currentSessionId = null;
-let callStartTime = null;
-let callTimerInterval = null;
-let recognition = null;
-let isListening = false;
-let isSpeaking = false;
-let callHistory = [];
-let lastSummary = null;
-let micPermissionGranted = false;
+  const FLAP_NAMES = {
+    train_main: "MAIN MENU", booking: "BOOKING", status: "LIVE STATUS", schedule: "TIMETABLE",
+    cancellation: "CANCELLATION", pnr_status: "PNR STATUS", seat_availability: "SEATS",
+    fare_enquiry: "FARE", train_between_stations: "ROUTES", agent: "AGENT",
+  };
+  const EXPECTS_LABEL = {
+    train_number: "train number", pnr: "10-digit PNR", train_class: "travel class", class: "travel class",
+    travel_date: "travel date", source_station: "from station", destination_station: "to station", stations: "route",
+  };
+  const SAMPLE_TRAINS = [
+    ["12718", "Godavari Exp"], ["17018", "Secunderabad Exp"], ["12009", "Shatabdi Exp"], ["12345", "Rajdhani Exp"],
+  ];
+  const STATIONS = ["Hyderabad", "Visakhapatnam", "Secunderabad", "New Delhi", "Mumbai Central", "Howrah"];
 
-// DOM Elements
-const startCallBtn = document.getElementById("startCall");
-const endCallBtn = document.getElementById("endCall");
-const callTimer = document.getElementById("callTimer");
-const callStatus = document.getElementById("callStatus");
-const statusDot = document.getElementById("statusDot");
-const micStatus = document.getElementById("micStatus");
-const ivrOutput = document.getElementById("ivrOutput");
-const clearHistoryBtn = document.getElementById("clearHistory");
-const downloadTranscriptBtn = document.getElementById("downloadTranscript");
-const keypadKeys = document.querySelectorAll(".key");
-const trainPills = document.querySelectorAll(".train-pill");
-const suggestionChips = document.querySelectorAll(".chip");
-const engineText = document.getElementById("engineText");
-const chatForm = document.getElementById("chatForm");
-const userTextInput = document.getElementById("userTextInput");
-const sendBtn = document.getElementById("sendBtn");
-const micPermissionBanner = document.getElementById("micPermissionBanner");
-const requestMicBtn = document.getElementById("requestMicBtn");
+  // ------------------------------------------------------------------- state
+  const S = {
+    sessionId: null, token: null, starting: null, queue: Promise.resolve(),
+    call: "idle", startedAt: 0, timer: null, history: [], summary: null, turns: 0,
+    meta: { flow: null, input_mode: "menu", expects: null, digits: null },
+    options: {}, bookings: [], digitBuf: "", pendingEnd: false,
+    voiceOn: false, listening: false, speaking: false, lastUtter: "",
+    ttsOn: localStorage.getItem("ivr.tts") !== "off",
+    recog: null, micStream: null, analyser: null, audioCtx: null, voice: null,
+  };
 
-// Check Backend Engine Status on Load
-async function checkEngineHealth() {
-    try {
-        const response = await fetch(`${API_BASE_URL}/health`);
-        if (response.ok) {
-            const data = await response.json();
-            if (engineText) {
-                engineText.textContent = data.gemini_active ? "Engine: Gemini AI ✨" : "Engine: Local NLP ⚡";
-            }
-        }
-    } catch (e) {
-        console.log("Health check note:", e);
+  // --------------------------------------------------------------------- dom
+  const $ = (id) => document.getElementById(id);
+  const el = {
+    app: $("app"), orb: $("orb"), callBtn: $("callBtn"), callLabel: $("callLabel"), callBtnMini: $("callBtnMini"),
+    miniLabel: $("miniLabel"), timer: $("callTimer"), status: $("callStatus"), micBtn: $("micBtn"), micLabel: $("micLabel"),
+    caption: $("liveCaption"), micAlert: $("micAlert"), hostName: $("hostName"), digitEntry: $("digitEntry"),
+    digitLabel: $("digitLabel"), digitSlots: $("digitSlots"), keypad: $("keypad"), stream: $("stream"), hero: $("hero"),
+    journeyTitle: $("journeyTitle"), exportTxt: $("exportTxt"), exportJson: $("exportJson"), clearBtn: $("clearBtn"),
+    suggestions: $("suggestions"), composer: $("composer"), textInput: $("textInput"), composerMic: $("composerMic"),
+    flapFlow: $("flapFlow"), flapState: $("flapState"), expectsTag: $("expectsTag"), menuBoard: $("menuBoard"),
+    wallet: $("wallet"), walletCount: $("walletCount"), sessionIdEl: $("sessionId"), turnCount: $("turnCount"),
+    boardClock: $("boardClock"), engineText: $("engineText"), engineLamp: $("engineLamp"), latency: $("latencyChip"),
+    ttsToggle: $("ttsToggle"), toasts: $("toasts"), tabBadge: $("tabBadge"), canvas: $("waveCanvas"),
+  };
+
+  /** Tiny element builder: h("div", {class: "x"}, "text", child). Text is always escaped. */
+  function h(tag, props, ...kids) {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(props || {})) {
+      if (v == null || v === false) continue;
+      if (k === "class") node.className = v;
+      else if (k === "style") node.setAttribute("style", v);
+      else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+      else node.setAttribute(k, v === true ? "" : v);
     }
-}
-
-function showMicUnblockGuide() {
-    if (!ivrOutput) return;
-
-    if (micPermissionBanner) micPermissionBanner.classList.remove("hidden");
-
-    const guideElement = document.createElement("div");
-    guideElement.className = "banner-guide-card";
-    guideElement.innerHTML = `
-        <h4>🔒 How to Unblock Microphone Access in 2 Clicks:</h4>
-        <ol>
-            <li>Click the <strong>Tune / Lock icon (🔒)</strong> in your browser address bar (left of <code>127.0.0.1:8080</code>).</li>
-            <li>Toggle <strong>Microphone</strong> to <strong>Allow</strong>.</li>
-            <li>Refresh the page or click <strong>"Enable Mic Access"</strong> above.</li>
-        </ol>
-    `;
-    ivrOutput.appendChild(guideElement);
-    ivrOutput.scrollTop = ivrOutput.scrollHeight;
-}
-
-// Request Browser Microphone Access Dialog
-async function requestMicPermission() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        console.warn("getUserMedia is not supported on this browser context.");
-        return true;
+    for (const kid of kids.flat()) {
+      if (kid == null || kid === false) continue;
+      node.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
     }
-    try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        stream.getTracks().forEach(track => track.stop());
-        micPermissionGranted = true;
-        if (micPermissionBanner) micPermissionBanner.classList.add("hidden");
-        if (micStatus) {
-            micStatus.textContent = "🎤 Voice Active — Listening...";
-            micStatus.classList.add("active");
-        }
-        return true;
-    } catch (err) {
-        console.warn("Microphone permission notice:", err);
-        micPermissionGranted = false;
-        if (err.name === "NotAllowedError" || err.name === "PermissionDeniedError") {
-            showMicUnblockGuide();
-            if (micStatus) {
-                micStatus.textContent = "⚠️ Mic Blocked in Browser Settings";
-                micStatus.classList.remove("active");
-            }
-        }
-        return false;
-    }
-}
+    return node;
+  }
+  const nowTime = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const inr = (n) => "₹" + Number(n || 0).toLocaleString("en-IN");
 
-let lastAssistantUtterance = "";
+  function toast(text, kind = "") {
+    const t = h("div", { class: `toast ${kind}` }, text);
+    el.toasts.append(t);
+    setTimeout(() => t.remove(), 4200);
+  }
 
-// Initialize Continuous Speech Recognition
-function initSpeechRecognition() {
-    if (!("webkitSpeechRecognition" in window) && !("SpeechRecognition" in window)) {
-        console.warn("Speech recognition is not supported in this browser.");
-        if (micStatus) micStatus.textContent = "🎤 Voice not supported";
-        return null;
-    }
-
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    recognition = new SpeechRecognition();
-    recognition.continuous = true;
-    recognition.interimResults = false;
-    recognition.lang = "en-US";
-
-    recognition.onstart = () => {
-        isListening = true;
-        micPermissionGranted = true;
-        if (micPermissionBanner) micPermissionBanner.classList.add("hidden");
-        if (micStatus) {
-            micStatus.textContent = "🎤 Voice Active — Listening...";
-            micStatus.classList.add("active");
-        }
-    };
-
-    recognition.onresult = async (event) => {
-        const lastResultIndex = event.results.length - 1;
-        const rawTranscript = event.results[lastResultIndex][0].transcript.trim();
-        if (!rawTranscript) return;
-
-        const transcriptLower = rawTranscript.toLowerCase();
-
-        // 1. SELF-ECHO CHECK: Ignore input if mic hears assistant's own speaker output
-        if (lastAssistantUtterance && lastAssistantUtterance.length > 5) {
-            if (lastAssistantUtterance.includes(transcriptLower) || transcriptLower.includes(lastAssistantUtterance.slice(0, 15))) {
-                console.log("Ignored self-echo of assistant speech:", rawTranscript);
-                return;
-            }
-        }
-
-        console.log("User Speech Recognized:", rawTranscript);
-
-        // 2. BARGE-IN: Real user speech mid-sentence cancels assistant TTS voice
-        if ("speechSynthesis" in window && isSpeaking) {
-            console.log("Assistant voice interrupted by real user barge-in speech.");
-            window.speechSynthesis.cancel();
-            isSpeaking = false;
-            lastAssistantUtterance = "";
-        }
-
-        if (userTextInput) userTextInput.value = rawTranscript;
-
-        // Auto-start call session if not already active
-        if (!currentSessionId) {
-            await startCall();
-        }
-
-        addToOutput(rawTranscript, "user");
-        sendInput(rawTranscript);
-    };
-
-    recognition.onerror = (event) => {
-        console.warn("Speech recognition notice:", event.error);
-        if (event.error === "not-allowed" || event.error === "service-not-allowed") {
-            micPermissionGranted = false;
-            showMicUnblockGuide();
-            if (micStatus) {
-                micStatus.textContent = "⚠️ Mic Blocked. Allow in URL bar.";
-                micStatus.classList.remove("active");
-            }
-        }
-    };
-
-    recognition.onend = () => {
-        isListening = false;
-        // Auto-resume continuous listening whenever call is active & mic permission granted
-        if (micPermissionGranted && currentSessionId) {
-            setTimeout(() => startContinuousListening(), 200);
-        } else {
-            if (micStatus) {
-                micStatus.textContent = micPermissionGranted ? "🎤 Voice Active — Listening..." : "Mic Inactive";
-                if (!micPermissionGranted) micStatus.classList.remove("active");
-            }
-        }
-    };
-
-    return recognition;
-}
-
-function startContinuousListening() {
-    if (!recognition) {
-        recognition = initSpeechRecognition();
-        if (!recognition) return;
-    }
-
-    if (!isListening) {
-        try {
-            recognition.start();
-        } catch (e) {
-            console.log("Mic start note:", e);
-        }
-    }
-}
-
-function stopContinuousListening() {
-    if (recognition && isListening) {
-        try {
-            recognition.stop();
-        } catch (e) {}
-        isListening = false;
-    }
-}
-
-// Speech Synthesis (Text-to-Speech)
-function speakText(text) {
-    if (!("speechSynthesis" in window)) return;
-    
-    if ("speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
-    }
-
-    const cleanText = text.replace(/[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{2600}-\u{26FF}]/gu, '').trim();
-    lastAssistantUtterance = cleanText.toLowerCase();
-
-    const utterance = new SpeechSynthesisUtterance(cleanText);
-    utterance.rate = 0.95;
-    utterance.pitch = 1.0;
-
-    utterance.onstart = () => { isSpeaking = true; };
-    utterance.onend = () => {
-        isSpeaking = false;
-        setTimeout(() => { lastAssistantUtterance = ""; }, 600);
-    };
-    utterance.onerror = () => {
-        isSpeaking = false;
-        lastAssistantUtterance = "";
-    };
-
-    window.speechSynthesis.speak(utterance);
-}
-
-// Timer Functions
-function startTimer() {
-    callStartTime = Date.now();
-    callTimerInterval = setInterval(() => {
-        const elapsed = Math.floor((Date.now() - callStartTime) / 1000);
-        const mins = String(Math.floor(elapsed / 60)).padStart(2, "0");
-        const secs = String(elapsed % 60).padStart(2, "0");
-        if (callTimer) callTimer.textContent = `${mins}:${secs}`;
-    }, 1000);
-}
-
-function stopTimer() {
-    if (callTimerInterval) {
-        clearInterval(callTimerInterval);
-        callTimerInterval = null;
-    }
-    if (callTimer) callTimer.textContent = "00:00";
-}
-
-// Output and Chat Stream Display
-function addToOutput(message, type = "system") {
-    if (!ivrOutput) return;
-
-    const welcomeCard = ivrOutput.querySelector(".welcome-card");
-    if (welcomeCard) welcomeCard.remove();
-
-    const msgElement = document.createElement("div");
-    msgElement.className = `chat-msg ${type === "user" ? "user-msg" : "system-msg"}`;
-    msgElement.textContent = message;
-    ivrOutput.appendChild(msgElement);
-    ivrOutput.scrollTop = ivrOutput.scrollHeight;
-
-    callHistory.push({
-        type: type,
-        message: message,
-        timestamp: new Date().toLocaleTimeString()
+  // ===================================================================== API
+  async function api(path, body) {
+    const t0 = performance.now();
+    const res = await fetch(API + path, {
+      method: body === undefined ? "GET" : "POST",
+      headers: body === undefined ? {} : { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
     });
-}
+    const ms = Math.round(performance.now() - t0);
+    el.latency.textContent = `${ms} ms`;
+    if (!res.ok) {
+      const err = new Error(`HTTP ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
+    const data = await res.json();
+    data._ms = ms;
+    return data;
+  }
 
-// API Communication
-async function startCall() {
+  async function checkHealth() {
     try {
-        if (callStatus) callStatus.textContent = "Connecting...";
+      const d = await api("/health");
+      el.engineLamp.className = "lamp " + (d.gemini_active ? "ai" : "ok");
+      el.engineText.textContent = d.gemini_active ? "Local NLP + Gemini" : "Local NLP engine";
+    } catch {
+      el.engineLamp.className = "lamp bad";
+      el.engineText.textContent = "Server offline";
+    }
+  }
 
-        const micOk = await requestMicPermission();
+  // ============================================================ call state
+  function setCall(state) {
+    S.call = state;
+    el.app.dataset.call = state;
+    const live = state === "live" || state === "connecting";
+    el.callLabel.textContent = live ? "End call" : "Start call";
+    el.callBtn.setAttribute("aria-label", live ? "End call" : "Start call");
+    el.miniLabel.textContent = live ? "End" : "Call";
+    el.status.textContent = { idle: "Line idle", connecting: "Connecting…", live: "On call", ended: "Call ended" }[state];
+    if (!live) setOrb(S.voiceOn ? "listening" : "idle");
+  }
 
-        const response = await fetch(`${API_BASE_URL}/api/ivr/start`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({})
-        });
+  function startTimer() {
+    S.startedAt = Date.now();
+    clearInterval(S.timer);
+    const spans = el.timer.querySelectorAll("span");
+    S.timer = setInterval(() => {
+      const s = Math.floor((Date.now() - S.startedAt) / 1000);
+      const txt = String(Math.min(99, Math.floor(s / 60))).padStart(2, "0") + String(s % 60).padStart(2, "0");
+      txt.split("").forEach((c, i) => { if (spans[i].textContent !== c) spans[i].textContent = c; });
+    }, 250);
+  }
+  function stopTimer(reset) {
+    clearInterval(S.timer);
+    if (reset) el.timer.querySelectorAll("span").forEach((s) => (s.textContent = "0"));
+  }
 
-        if (!response.ok) {
-            throw new Error(`Server returned status ${response.status}`);
-        }
-
-        const data = await response.json();
-        currentSessionId = data.session_id;
-        callHistory = [];
-        lastSummary = null;
-
-        // Enable UI Controls
-        if (startCallBtn) startCallBtn.disabled = true;
-        if (endCallBtn) endCallBtn.disabled = false;
-        if (userTextInput) userTextInput.disabled = false;
-        if (sendBtn) sendBtn.disabled = false;
-        if (downloadTranscriptBtn) downloadTranscriptBtn.disabled = true;
-        if (callStatus) callStatus.textContent = "In Call";
-        if (statusDot) statusDot.classList.add("active");
-
+  function startCall() {
+    if (S.sessionId) return Promise.resolve();
+    if (S.starting) return S.starting;
+    S.starting = (async () => {
+      setCall("connecting");
+      resetConversation();
+      try {
+        const data = await api("/api/ivr/start", { client_hour: new Date().getHours() });
+        S.sessionId = data.session_id;
+        S.token = data.session_token;
+        S.summary = null;
+        S.turns = 0;
+        S.bookings = [];
+        setCall("live");
         startTimer();
-        addToOutput(data.message, "system");
-        speakText(data.message);
+        el.sessionIdEl.textContent = S.sessionId.slice(0, 8);
+        el.exportJson.disabled = el.exportTxt.disabled = false;
+        addSystem(data);
+        applyResponse(data);
+        speak(data.message);
+        if (localStorage.getItem("ivr.voice") !== "off" && SpeechRec && !S.voiceOn) enableVoice(true);
+      } catch (e) {
+        setCall("idle");
+        addNote("Couldn't reach the IVR server. Check that the backend is running" + (API ? ` at ${API}` : "") + ".");
+        toast("Couldn't start the call — server unreachable", "err");
+        throw e;
+      } finally {
+        S.starting = null;
+      }
+    })();
+    return S.starting;
+  }
 
-        startContinuousListening();
-    } catch (error) {
-        console.error("Error starting call:", error);
-        if (callStatus) callStatus.textContent = "Call Failed";
-        alert(`Failed to start call. Ensure backend is running at ${API_BASE_URL}`);
-    }
-}
-
-async function sendInput(inputVal) {
-    if (!currentSessionId) {
-        await startCall();
-    }
-
+  async function endCall(reason) {
+    if (!S.sessionId) return;
+    const sid = S.sessionId, token = S.token;
+    S.sessionId = null;
+    S.pendingEnd = false;
+    stopSpeaking();
+    stopTimer(false);
+    setCall("ended");
     try {
-        const response = await fetch(`${API_BASE_URL}/api/ivr/input`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                session_id: currentSessionId,
-                input: String(inputVal)
-            })
-        });
-
-        if (!response.ok) {
-            throw new Error(`Server returned status ${response.status}`);
-        }
-
-        const data = await response.json();
-        addToOutput(data.message, "system");
-        speakText(data.message);
-
-        if (data.is_end) {
-            setTimeout(() => endCall(), 4000);
-        }
-    } catch (error) {
-        console.error("Error sending input:", error);
-        addToOutput("Failed to connect to IVR backend. Please try again.", "system");
+      const d = await api("/api/ivr/end", { session_id: sid, session_token: token });
+      S.summary = d.summary;
+      const secs = Math.round(d.summary.duration_seconds);
+      addNote(`${reason || "Call ended"} · ${Math.floor(secs / 60)}m ${secs % 60}s · ${d.summary.total_exchanges} turns. Transcript ready to download.`);
+    } catch {
+      addNote(`${reason || "Call ended"}.`);
     }
-}
+    S.meta = { flow: null, input_mode: "menu" };
+    renderBoardIdle();
+    renderDigitEntry();
+    renderSuggestions();
+    setTimeout(() => { if (S.call === "ended") setCall("idle"); }, 2500);
+  }
 
-async function endCall() {
-    if (!currentSessionId) return;
+  /** Every user turn goes through this queue so tokens chain in order. */
+  function send(text, kind = "text") {
+    const value = String(text).trim();
+    if (!value) return;
+    S.queue = S.queue.then(() => doSend(value, kind)).catch(() => {});
+    return S.queue;
+  }
 
-    if ("speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
+  async function doSend(value, kind, retried = false) {
+    if (!S.sessionId) {
+      try { await startCall(); } catch { return; }
     }
-
+    stopSpeaking();
+    if (!retried) addUser(value, kind);
+    const typing = addThinking();
+    setOrb("thinking");
     try {
-        const response = await fetch(`${API_BASE_URL}/api/ivr/end`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ session_id: currentSessionId })
-        });
-
-        if (response.ok) {
-            const data = await response.json();
-            lastSummary = data.summary;
-            addToOutput("Call ended. Thank you for calling Train Enquiry System.", "system");
-            if (downloadTranscriptBtn) downloadTranscriptBtn.disabled = false;
-        }
-    } catch (error) {
-        console.error("Error ending call:", error);
+      const data = await api("/api/ivr/input", { session_id: S.sessionId, input: value, session_token: S.token });
+      typing.remove();
+      S.token = data.session_token;
+      S.turns += 1;
+      addSystem(data);
+      applyResponse(data);
+      speak(data.message);
+      if (data.is_end) {
+        S.pendingEnd = true;
+        const wait = !S.ttsOn || !("speechSynthesis" in window) ? 3500 : 15000; // safety net if TTS never reports "end"
+        const sid = S.sessionId;
+        setTimeout(() => { if (S.pendingEnd && S.sessionId === sid) endCall("Transferred to agent"); }, wait);
+      }
+    } catch (e) {
+      typing.remove();
+      if (e.status === 404 && !retried) {
+        // Session expired on the server and no valid token: open a fresh line and retry once.
+        toast("Line dropped — reconnecting…");
+        S.sessionId = null;
+        try { await startCall(); return doSend(value, kind, true); } catch { return; }
+      }
+      addNote("That didn't go through — the server couldn't be reached. Please try again.");
+      toast("Network problem — message not delivered", "err");
     } finally {
-        currentSessionId = null;
-        stopTimer();
-
-        if (startCallBtn) startCallBtn.disabled = false;
-        if (endCallBtn) endCallBtn.disabled = true;
-        if (callStatus) callStatus.textContent = "Ready";
-        if (statusDot) statusDot.classList.remove("active");
+      if (!S.speaking) setOrb(S.voiceOn ? "listening" : "idle");
     }
-}
+  }
 
-// Download Call Transcript
-function downloadTranscript() {
-    const transcriptData = lastSummary || {
-        session_id: currentSessionId || "local_session",
-        exported_at: new Date().toISOString(),
-        transcript: callHistory
+  // ================================================================= render
+  function resetConversation() {
+    el.hero.remove();
+    el.stream.replaceChildren(h("div", { class: "track", id: "track" }));
+    S.history = [];
+  }
+  const track = () => $("track") || (resetConversation(), $("track"));
+
+  function scrollDown() {
+    requestAnimationFrame(() => (el.stream.scrollTop = el.stream.scrollHeight));
+  }
+
+  function addUser(text, kind) {
+    const label = { voice: "voice", keypad: "keypad", text: "typed", tap: "tap" }[kind] || "typed";
+    const isKey = kind === "keypad";
+    track().append(h("div", { class: "msg usr" },
+      h("div", { class: "msg-meta" }, h("span", { class: "who" }, "You"), h("span", {}, nowTime()), h("span", { class: "tag" }, label)),
+      h("div", { class: `msg-body${isKey ? " keypress" : ""}` }, isKey ? `⌗ ${text}` : text)));
+    S.history.push({ type: "user", channel: label, message: text, timestamp: new Date().toISOString() });
+    scrollDown();
+  }
+
+  function addSystem(data) {
+    const meta = [h("span", { class: "who" }, "IVR"), h("span", {}, nowTime())];
+    if (data.engine) meta.push(h("span", { class: "tag" }, data.engine));
+    if (data._ms != null) meta.push(h("span", {}, `${data._ms} ms`));
+    const node = h("div", { class: "msg sys" }, h("div", { class: "msg-meta" }, meta), h("div", { class: "msg-body" }, data.message));
+    if (data.card) {
+      const card = renderCard(data.card);
+      if (card) node.append(card);
+    }
+    track().append(node);
+    S.history.push({ type: "system", message: data.message, card: data.card || undefined, timestamp: new Date().toISOString() });
+    scrollDown();
+  }
+
+  function addNote(text) {
+    track().append(h("div", { class: "msg note" }, h("div", { class: "msg-body" }, text)));
+    scrollDown();
+  }
+
+  function addThinking() {
+    const n = h("div", { class: "msg sys" }, h("div", { class: "msg-meta" }, h("span", { class: "who" }, "IVR")),
+      h("div", { class: "thinking", "aria-label": "IVR is thinking" }, h("i"), h("i"), h("i")));
+    track().append(n);
+    scrollDown();
+    return n;
+  }
+
+  // ---------------------------------------------------------------- cards
+  function routeLine(progress, label) {
+    const pct = Math.max(4, Math.min(96, progress));
+    return h("div", { class: "route-line" },
+      h("div", { class: "fill", style: `width:${pct}%` }),
+      h("span", { class: "train", style: `left:${pct}%`, "aria-hidden": "true" }, "🚆"),
+      label ? h("span", { class: "dur" }, label) : null);
+  }
+
+  function boardingPass(b, cancelled) {
+    return h("div", { class: `card pass${cancelled ? " cancelled" : ""}` },
+      h("div", { class: "pass-main" },
+        h("span", { class: "card-label" }, "Boarding pass · " + (b.train_class || "")),
+        h("div", { class: "pass-train" }, b.train_display || b.train || ""),
+        b.from ? h("div", { class: "pass-route" },
+          h("div", {}, h("b", {}, b.from), h("small", {}, b.dep || "")),
+          h("span", { class: "arrow" }),
+          h("div", {}, h("b", {}, b.to), h("small", {}, b.arr || ""))) : null,
+        h("div", { class: "pass-grid" },
+          h("div", {}, h("span", { class: "card-label" }, "Coach"), h("b", {}, b.coach || "—")),
+          h("div", {}, h("span", { class: "card-label" }, "Berth"), h("b", {}, b.berth || "—")),
+          h("div", {}, h("span", { class: "card-label" }, "Class"), h("b", {}, b.train_class || "—"))),
+        h("span", { class: `stamp ${cancelled ? "bad" : "ok"}` }, cancelled ? "CANCELLED" : "CONFIRMED")),
+      h("div", { class: "pass-stub" },
+        h("div", {}, h("span", { class: "card-label" }, "PNR"), h("div", { class: "pass-pnr" }, b.pnr)),
+        h("div", {}, h("span", { class: "card-label" }, cancelled ? "Refund" : "Fare"), h("div", { class: "pass-fare" }, inr(b.fare ?? b.refund)),
+          h("div", { class: "barcode", "aria-hidden": "true" }))));
+  }
+
+  function renderCard(c) {
+    switch (c.type) {
+      case "booking":
+        return boardingPass(c, false);
+
+      case "cancellation": {
+        const b = S.bookings.find((x) => x.pnr === c.pnr);
+        if (b) return boardingPass({ ...b, refund: c.refund }, true);
+        return h("div", { class: "card card-dark" },
+          h("div", { class: "card-row" }, h("span", { class: "card-label" }, "Cancellation · PNR " + c.pnr),
+            h("span", { class: "badge bad" }, c.note || "Cancelled")),
+          h("div", { class: "card-big", style: "margin-top:8px" }, inr(c.refund)),
+          h("div", { style: "color:var(--text-2);font-size:13px" }, c.refund ? "Refund initiated · 3–5 business days" : "No further refund due"));
+      }
+
+      case "status": {
+        const late = Number(c.delay || 0);
+        const progress = 30 + ((new Date().getHours() * 60 + new Date().getMinutes()) % 50);
+        return h("div", { class: "card card-dark" },
+          h("div", { class: "card-row" },
+            h("div", {}, h("span", { class: "card-label" }, "Live running status"), h("div", { class: "card-big" }, c.train),
+              h("div", { style: "color:var(--text-2)" }, c.name || "")),
+            h("span", { class: `badge ${late ? "warn" : "ok"}` }, late ? `+${late} min late` : "On time")),
+          c.from ? h("div", { class: "route" },
+            h("div", { class: "stn" }, h("b", {}, c.from.slice(0, 3).toUpperCase()), h("span", {}, c.from)),
+            routeLine(progress, "en route"),
+            h("div", { class: "stn end" }, h("b", {}, c.to.slice(0, 3).toUpperCase()), h("span", {}, c.to))) : null);
+      }
+
+      case "schedule":
+        return h("div", { class: "card card-dark" },
+          h("div", { class: "card-row" },
+            h("div", {}, h("span", { class: "card-label" }, "Timetable"), h("div", { style: "font-weight:700;font-size:17px" }, `${c.train} ${c.name || ""}`)),
+            h("span", { class: "badge ok" }, "Daily")),
+          h("div", { class: "route" },
+            h("div", { class: "stn" }, h("b", {}, c.dep), h("span", {}, c.from)),
+            routeLine(100, c.duration),
+            h("div", { class: "stn end" }, h("b", {}, c.arr), h("span", {}, c.to))));
+
+      case "seats": {
+        const n = c.seats;
+        const cls = n == null || n === 0 ? "none" : n < 12 ? "low" : "";
+        const pct = n == null ? 100 : Math.min(100, (n / 50) * 100) || 100;
+        return h("div", { class: "card card-dark" },
+          h("div", { class: "card-row" },
+            h("div", {}, h("span", { class: "card-label" }, `Seats · ${c.class} · ${c.date}`),
+              h("div", { class: "card-big" }, n == null ? "N/A" : n === 0 ? "WL" : n),
+              h("div", { style: "color:var(--text-2)" }, `${c.train} ${c.name || ""}`)),
+            h("span", { class: `badge ${cls === "none" ? "bad" : cls === "low" ? "warn" : "ok"}` },
+              n == null ? "Class not offered" : n === 0 ? "Waitlist" : n < 12 ? "Filling fast" : "Available")),
+          h("div", { class: `meter ${cls}` }, h("i", { style: `width:${pct}%` })));
+      }
+
+      case "fare":
+        return h("div", { class: "card card-dark" },
+          h("div", { class: "card-row" },
+            h("div", {}, h("span", { class: "card-label" }, `Fare · ${c.class}`), h("div", { class: "card-big", style: "color:var(--amber)" }, inr(c.fare)),
+              h("div", { style: "color:var(--text-2)" }, `${c.train} ${c.name || ""}${c.route ? " · " + c.route : ""}`)),
+            h("button", { class: "ghost-btn", onclick: () => send(`book ${c.class} on ${c.train}`, "tap") }, "Book this")));
+
+      case "pnr": {
+        const st = String(c.status || "");
+        const kind = st.startsWith("Confirmed") ? "ok" : st.startsWith("Cancel") ? "bad" : "warn";
+        return h("div", { class: "card card-dark" },
+          h("div", { class: "card-row" },
+            h("div", {}, h("span", { class: "card-label" }, "PNR enquiry"), h("div", { class: "card-big" }, c.pnr)),
+            h("span", { class: `badge ${kind}` }, st)),
+          h("div", { class: "pass-grid", style: "color:var(--text)" },
+            h("div", {}, h("span", { class: "card-label" }, "Train"), h("b", {}, c.train || "—")),
+            h("div", {}, h("span", { class: "card-label" }, "Coach"), h("b", {}, c.coach || "—")),
+            h("div", {}, h("span", { class: "card-label" }, "Berth"), h("b", {}, c.berth || "—"))));
+      }
+
+      case "trains":
+        return h("div", { class: "card card-dark" },
+          h("span", { class: "card-label" }, `${c.from} → ${c.to} · tap a train to book`),
+          h("ul", { class: "train-list" }, c.trains.map((t) =>
+            h("li", {}, h("button", { onclick: () => send(t.number, "tap") },
+              h("span", { class: "no" }, t.number), h("span", {}, t.name), h("span", { class: "t" }, t.dep))))));
+
+      case "agent":
+        return h("div", { class: "card card-dark agent-hold" },
+          h("div", { class: "bars", "aria-hidden": "true" }, h("i"), h("i"), h("i"), h("i")),
+          h("div", {}, h("b", {}, "Transferring to a support agent"), h("div", { style: "color:var(--text-2);font-size:13px" }, "Please hold · the simulator ends the call here")));
+    }
+    return null;
+  }
+
+  // ------------------------------------------------- board / meta updates
+  function applyResponse(d) {
+    S.meta = { flow: d.flow, flow_name: d.flow_name, input_mode: d.input_mode, expects: d.expects, digits: d.digits };
+    S.options = d.options || {};
+    S.bookings = d.bookings || [];
+    S.digitBuf = "";
+    el.journeyTitle.textContent = d.flow === "train_main" ? "Main concourse" : (d.flow_name || "On the line");
+    setFlap(FLAP_NAMES[d.flow] || "ON CALL");
+    el.flapState.textContent = d.flow === "train_main" ? "Choose a service" : (d.expects ? "Waiting for you" : "Answered");
+    el.expectsTag.hidden = !d.expects;
+    el.expectsTag.textContent = d.expects ? "needs " + (EXPECTS_LABEL[d.expects] || d.expects) : "";
+    el.turnCount.textContent = S.turns;
+    renderMenu();
+    renderWallet();
+    renderDigitEntry();
+    renderSuggestions();
+  }
+
+  function renderMenu() {
+    const entries = Object.entries(S.options);
+    const order = (k) => (k === "0" ? 10 : k === "*" ? 11 : k === "#" ? 12 : Number(k));
+    entries.sort((a, b) => order(a[0]) - order(b[0]));
+    el.menuBoard.classList.toggle("dim", false);
+    if (!entries.length) {
+      const nav = [["*", "Back to main menu"], ["0", "Repeat the question"]];
+      if (S.meta.input_mode === "digits") nav.unshift(["#", "Send typed digits"]);
+      el.menuBoard.replaceChildren(...nav.map(([k, l]) => menuRow(k, l)));
+      return;
+    }
+    el.menuBoard.replaceChildren(...entries.map(([k, l]) => menuRow(k, l)));
+  }
+  function menuRow(key, label) {
+    return h("li", {}, h("button", { onclick: () => pressKey(key), "aria-label": `Press ${key}: ${label}` },
+      h("span", { class: "k" }, key === "*" ? "✱" : key), h("span", { class: "lbl" }, label), h("span", { class: "go" }, "PRESS")));
+  }
+  function renderBoardIdle() {
+    setFlap("STANDBY");
+    el.flapState.textContent = S.call === "ended" ? "Call ended" : "Line idle";
+    el.expectsTag.hidden = true;
+    el.menuBoard.replaceChildren(h("li", { class: "empty" }, "Start a call to see the live keypad menu. You can also just start typing or speaking."));
+  }
+
+  function renderWallet() {
+    el.walletCount.textContent = S.bookings.length;
+    el.tabBadge.hidden = !S.bookings.length;
+    el.tabBadge.textContent = S.bookings.length;
+    if (!S.bookings.length) {
+      el.wallet.replaceChildren(h("p", { class: "wallet-empty" }, "Tickets you book on this call appear here. Tap one to check or cancel it."));
+      return;
+    }
+    el.wallet.replaceChildren(...S.bookings.slice().reverse().map((b) => {
+      const ok = b.status === "CONFIRMED";
+      return h("button", {
+        class: `wallet-item ${ok ? "ok" : "cancel"}`,
+        title: ok ? "Check PNR status" : "Cancelled ticket",
+        onclick: () => send(`PNR status ${b.pnr}`, "tap"),
+      }, h("span", { class: "wt" }, b.train_display), h("span", { class: "wp" }, `${b.pnr} · ${b.train_class}`),
+        h("span", { class: "ws" }, ok ? "CONFIRMED" : "CANCELLED"));
+    }));
+  }
+
+  /** Split-flap animation: every character spins briefly, then lands left-to-right. */
+  let flapTimer = null;
+  function setFlap(text) {
+    const target = text.toUpperCase();
+    if (el.flapFlow.dataset.text === target) return;
+    el.flapFlow.dataset.text = target;
+    el.flapFlow.setAttribute("aria-label", target);
+    clearInterval(flapTimer);
+    const chars = target.split("");
+    const cells = chars.map((c) => h("span", { class: c === " " ? "flap space" : "flap spin" }, c === " " ? "" : "A"));
+    el.flapFlow.replaceChildren(...cells);
+    const glyphs = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let tick = 0;
+    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    flapTimer = setInterval(() => {
+      tick++;
+      cells.forEach((cell, i) => {
+        if (chars[i] === " ") return;
+        if (reduce || tick > 4 + i * 1.5) { cell.textContent = chars[i]; cell.classList.remove("spin"); }
+        else cell.textContent = glyphs[(Math.random() * glyphs.length) | 0];
+      });
+      if (reduce || tick > 6 + chars.length * 1.5) clearInterval(flapTimer);
+    }, 45);
+  }
+
+  // ------------------------------------------------- contextual suggestions
+  function renderSuggestions() {
+    const m = S.meta;
+    let items = [];
+    const nav = [["Main menu", "main menu"]];
+    if (!S.sessionId || m.flow === "train_main" || !m.flow) {
+      items = [["Book a ticket", "Book a ticket"], ["Train status", "Check train status"], ["PNR status", "Check PNR status"],
+        ["Fare enquiry", "Fare enquiry"], ["Trains between stations", "Trains between stations"], ["Seat availability", "Seat availability"],
+        ["Talk to an agent", "Talk to agent"]];
+    } else if (m.expects === "train_number") {
+      items = SAMPLE_TRAINS.map(([n, name]) => [h("span", {}, h("b", {}, n), name), n]).concat(nav);
+    } else if (m.expects === "train_class") {
+      items = [["Sleeper", "Sleeper"], ["AC 3 Tier", "AC 3 Tier"], ["Tatkal", "Tatkal"]].concat(nav);
+    } else if (m.expects === "class") {
+      items = [["Sleeper", "Sleeper"], ["AC 3 Tier", "AC 3 Tier"], ["AC 2 Tier", "AC 2 Tier"]];
+      if (m.flow === "fare_enquiry") items.push(["First AC", "First AC"]);
+      items = items.concat(nav);
+    } else if (m.expects === "pnr") {
+      items = S.bookings.filter((b) => b.status === "CONFIRMED").map((b) => [h("span", {}, h("b", {}, "PNR"), b.pnr), b.pnr]);
+      if (!items.length) items.push([h("span", {}, h("b", {}, "e.g."), "4521873690"), "4521873690"]);
+      items = items.concat(nav);
+    } else if (m.expects === "source_station" || m.expects === "destination_station") {
+      items = STATIONS.map((s) => [s, s]).concat(nav);
+    } else if (m.expects === "stations") {
+      items = [["Hyderabad → Visakhapatnam", "Hyderabad to Visakhapatnam"], ["New Delhi → Howrah", "New Delhi to Howrah"],
+        ["Mumbai → Ahmedabad", "Mumbai Central to Ahmedabad"]].concat(nav);
+    } else if (m.expects === "travel_date") {
+      const d = new Date(Date.now() + 2 * 864e5);
+      const ds = `${String(d.getDate()).padStart(2, "0")}-${String(d.getMonth() + 1).padStart(2, "0")}-${d.getFullYear()}`;
+      items = [["Today", "Today"], ["Tomorrow", "Tomorrow"], [ds, ds]].concat(nav);
+    } else {
+      items = nav;
+    }
+    el.suggestions.replaceChildren(...items.map(([label, value], i) =>
+      h("button", { class: "sugg", type: "button", style: `animation-delay:${i * 35}ms`, onclick: () => send(value, "tap") }, label)));
+  }
+
+  // ================================================================ keypad
+  function renderDigitEntry() {
+    const on = S.sessionId && S.meta.input_mode === "digits";
+    el.digitEntry.hidden = !on;
+    if (!on) return;
+    const n = S.meta.digits || 10;
+    el.digitLabel.textContent = S.meta.expects === "pnr" ? "Dial your PNR" : "Dial train number";
+    const slots = [];
+    for (let i = 0; i < n; i++) {
+      const c = S.digitBuf[i];
+      slots.push(h("span", { class: c ? "filled" : i === S.digitBuf.length ? "cursor" : "" }, c || ""));
+    }
+    el.digitSlots.replaceChildren(...slots);
+  }
+
+  function flashKey(key) {
+    const btn = el.keypad.querySelector(`[data-key="${CSS.escape(key)}"]`);
+    if (!btn) return;
+    btn.classList.add("pressed");
+    setTimeout(() => btn.classList.remove("pressed"), 140);
+    dtmfTone(key);
+  }
+
+  function pressKey(key) {
+    flashKey(key);
+    stopSpeaking();
+    const digitMode = S.sessionId && S.meta.input_mode === "digits";
+    if (digitMode && /[0-9]/.test(key)) {
+      S.digitBuf += key;
+      renderDigitEntry();
+      if (S.digitBuf.length >= (S.meta.digits || 10)) submitDigits();
+      return;
+    }
+    if (digitMode && key === "*" && S.digitBuf) {
+      S.digitBuf = S.digitBuf.slice(0, -1);
+      renderDigitEntry();
+      return;
+    }
+    if (digitMode && key === "#" && S.digitBuf) return submitDigits();
+    send(key, "keypad");
+  }
+  function submitDigits() {
+    const v = S.digitBuf;
+    S.digitBuf = "";
+    renderDigitEntry();
+    send(v, "keypad");
+  }
+
+  /** Real dual-tone multi-frequency sound for each key (it is an IVR after all). */
+  const DTMF = { 1: [697, 1209], 2: [697, 1336], 3: [697, 1477], 4: [770, 1209], 5: [770, 1336], 6: [770, 1477],
+    7: [852, 1209], 8: [852, 1336], 9: [852, 1477], "*": [941, 1209], 0: [941, 1336], "#": [941, 1477] };
+  function dtmfTone(key) {
+    try {
+      const freqs = DTMF[key];
+      if (!freqs) return;
+      S.audioCtx = S.audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      const ctx = S.audioCtx, gain = ctx.createGain();
+      gain.gain.value = 0.05;
+      gain.connect(ctx.destination);
+      freqs.forEach((f) => {
+        const o = ctx.createOscillator();
+        o.frequency.value = f;
+        o.connect(gain);
+        o.start();
+        o.stop(ctx.currentTime + 0.12);
+      });
+    } catch { /* audio not available */ }
+  }
+
+  // ================================================================= voice
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const norm = (s) => s.toLowerCase().replace(/[^a-z0-9 ]/g, "").replace(/\s+/g, " ").trim();
+
+  function initRecognition() {
+    if (!SpeechRec) return null;
+    const r = new SpeechRec();
+    r.continuous = true;
+    r.interimResults = true;
+    r.lang = "en-IN";
+    r.onstart = () => { S.listening = true; setVoiceUi(); };
+    r.onresult = (ev) => {
+      let interim = "";
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        const res = ev.results[i];
+        const text = res[0].transcript.trim();
+        if (!text) continue;
+        if (!res.isFinal) { interim += text + " "; continue; }
+        el.caption.textContent = "";
+        // Self-echo: ignore the microphone hearing our own TTS voice.
+        const n = norm(text);
+        if (S.lastUtter && n.length > 3 && (S.lastUtter.includes(n) || n.includes(S.lastUtter.slice(0, 24)))) continue;
+        send(text, "voice");
+      }
+      if (interim) {
+        el.caption.textContent = `“${interim.trim()}”`;
+        // Barge-in: real speech over the assistant cuts the assistant off.
+        if (S.speaking && !S.lastUtter.includes(norm(interim))) stopSpeaking();
+      }
     };
+    r.onerror = (ev) => {
+      if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
+        disableVoice();
+        showMicAlert();
+      }
+    };
+    r.onend = () => {
+      S.listening = false;
+      el.caption.textContent = "";
+      if (S.voiceOn) setTimeout(() => { try { S.recog && S.voiceOn && !S.listening && S.recog.start(); } catch {} }, 250);
+      setVoiceUi();
+    };
+    return r;
+  }
 
-    const blob = new Blob([JSON.stringify(transcriptData, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `ivr_transcript_${Date.now()}.json`;
-    document.body.appendChild(a);
+  async function enableVoice(auto = false) {
+    if (!SpeechRec) {
+      if (!auto) toast("Voice input needs Chrome or Edge. You can still type or dial.", "err");
+      return;
+    }
+    try {
+      if (navigator.mediaDevices?.getUserMedia) {
+        S.micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+        attachAnalyser(S.micStream);
+      }
+    } catch (e) {
+      if (e && (e.name === "NotAllowedError" || e.name === "SecurityError")) {
+        showMicAlert();
+        if (!auto) toast("Microphone permission was denied", "err");
+      } else if (!auto) {
+        toast("No microphone detected — you can still type or dial.", "err");
+      }
+      return;
+    }
+    el.micAlert.hidden = true;
+    S.voiceOn = true;
+    localStorage.setItem("ivr.voice", "on");
+    S.recog = S.recog || initRecognition();
+    try { S.recog.start(); } catch { /* already running */ }
+    setVoiceUi();
+    if (!auto) toast("Hands-free on — just speak", "ok");
+  }
+
+  function disableVoice(remember = true) {
+    S.voiceOn = false;
+    if (remember) localStorage.setItem("ivr.voice", "off");
+    try { S.recog && S.recog.stop(); } catch {}
+    if (S.micStream) S.micStream.getTracks().forEach((t) => t.stop());
+    S.micStream = null;
+    S.analyser = null;
+    el.caption.textContent = "";
+    setVoiceUi();
+  }
+
+  function setVoiceUi() {
+    el.app.dataset.voice = S.voiceOn ? "on" : "off";
+    el.micBtn.setAttribute("aria-pressed", String(S.voiceOn));
+    el.micLabel.textContent = S.voiceOn ? (S.listening ? "Listening — speak anytime" : "Hands-free on") : "Hands-free off";
+    if (!S.speaking && S.call !== "connecting") setOrb(S.voiceOn ? "listening" : "idle");
+  }
+
+  function showMicAlert() {
+    el.hostName.textContent = location.host || "this page";
+    el.micAlert.hidden = false;
+  }
+
+  function attachAnalyser(stream) {
+    try {
+      S.audioCtx = S.audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      const src = S.audioCtx.createMediaStreamSource(stream);
+      const an = S.audioCtx.createAnalyser();
+      an.fftSize = 128;
+      src.connect(an);
+      S.analyser = an;
+    } catch { S.analyser = null; }
+  }
+
+  // ------------------------------------------------------------------ TTS
+  function pickVoice() {
+    const voices = speechSynthesis.getVoices();
+    const prefs = [/en-IN/i, /Google UK English Female/i, /en-GB/i, /Samantha|Google US English/i, /^en/i];
+    for (const p of prefs) {
+      const v = voices.find((x) => p.test(x.lang) || p.test(x.name));
+      if (v) return v;
+    }
+    return null;
+  }
+
+  function speak(text) {
+    if (!("speechSynthesis" in window)) return;
+    speechSynthesis.cancel();
+    if (!S.ttsOn) return;
+    const spoken = text
+      .replace(/₹\s?([\d,]+)/g, "$1 rupees")
+      .replace(/\b\d{5,10}\b/g, (m) => m.split("").join(" "))
+      .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, "");
+    S.lastUtter = norm(spoken);
+    const u = new SpeechSynthesisUtterance(spoken);
+    S.voice = S.voice || pickVoice();
+    if (S.voice) u.voice = S.voice;
+    u.rate = 1.02;
+    u.onstart = () => { S.speaking = true; setOrb("speaking"); };
+    const done = () => {
+      S.speaking = false;
+      setTimeout(() => { if (!S.speaking) S.lastUtter = ""; }, 900);
+      setOrb(S.voiceOn ? "listening" : "idle");
+      if (S.pendingEnd) setTimeout(() => endCall("Transferred to agent"), 800);
+    };
+    u.onend = done;
+    u.onerror = done;
+    speechSynthesis.speak(u);
+  }
+
+  function stopSpeaking() {
+    if ("speechSynthesis" in window && (S.speaking || speechSynthesis.speaking)) {
+      speechSynthesis.cancel();
+      S.speaking = false;
+    }
+  }
+
+  // ============================================================ orb canvas
+  function setOrb(mode) { el.orb.dataset.mode = mode; }
+
+  function drawOrb() {
+    const c = el.canvas, ctx = c.getContext("2d");
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const size = c.clientWidth || 210;
+    if (c.width !== size * dpr) { c.width = c.height = size * dpr; }
+    const W = c.width, cx = W / 2, R = W * 0.36, bars = 72;
+    let levels = null;
+    if (S.analyser && el.orb.dataset.mode === "listening") {
+      levels = new Uint8Array(S.analyser.frequencyBinCount);
+      S.analyser.getByteFrequencyData(levels);
+    }
+    const mode = el.orb.dataset.mode, t = performance.now() / 1000;
+    ctx.clearRect(0, 0, W, W);
+    const color = mode === "listening" ? "67,209,158" : mode === "speaking" || mode === "thinking" ? "245,177,61" : "126,133,147";
+    for (let i = 0; i < bars; i++) {
+      const a = (i / bars) * Math.PI * 2 - Math.PI / 2;
+      let amp;
+      if (levels) amp = (levels[i % levels.length] / 255) * 0.9 + 0.05;
+      else if (mode === "speaking") amp = 0.25 + 0.35 * Math.abs(Math.sin(t * 6 + i * 0.5) * Math.sin(t * 2.3 + i * 0.13));
+      else if (mode === "thinking") amp = 0.12 + 0.3 * Math.max(0, Math.sin(t * 5 - i * 0.35));
+      else amp = 0.06 + 0.04 * Math.sin(t * 1.5 + i * 0.4);
+      const len = amp * W * 0.11;
+      ctx.strokeStyle = `rgba(${color},${0.35 + amp * 0.6})`;
+      ctx.lineWidth = 2 * dpr;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * R, cx + Math.sin(a) * R);
+      ctx.lineTo(cx + Math.cos(a) * (R + len), cx + Math.sin(a) * (R + len));
+      ctx.stroke();
+    }
+    requestAnimationFrame(drawOrb);
+  }
+
+  // ===================================================== transcript export
+  function transcriptData() {
+    return S.summary || {
+      session_id: S.sessionId || "local_session",
+      exported_at: new Date().toISOString(),
+      transcript: S.history,
+      collected_data: { user_bookings: S.bookings },
+    };
+  }
+  function download(name, content, type) {
+    const url = URL.createObjectURL(new Blob([content], { type }));
+    const a = h("a", { href: url, download: name });
+    document.body.append(a);
     a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-}
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 500);
+  }
+  function exportJson() {
+    download(`ivr_transcript_${Date.now()}.json`, JSON.stringify(transcriptData(), null, 2), "application/json");
+  }
+  function exportTxt() {
+    const d = transcriptData();
+    const lines = [`Signal Box IVR — call transcript`, `Session: ${d.session_id}`];
+    if (d.duration_seconds != null) lines.push(`Duration: ${d.duration_seconds}s · Exchanges: ${d.total_exchanges}`);
+    lines.push("".padEnd(60, "-"));
+    for (const m of d.transcript || []) {
+      const time = m.timestamp ? new Date(m.timestamp).toLocaleTimeString() : "";
+      lines.push(`[${time}] ${m.type === "user" ? "CALLER" : "IVR   "}: ${m.message}`);
+    }
+    download(`ivr_transcript_${Date.now()}.txt`, lines.join("\n"), "text/plain");
+  }
 
-// Event Listeners Setup
-document.addEventListener("DOMContentLoaded", () => {
-    checkEngineHealth();
-    initSpeechRecognition();
+  // ================================================================ wiring
+  function toggleCall() {
+    if (S.sessionId || S.call === "connecting") endCall("Call ended by caller");
+    else startCall().catch(() => {});
+  }
 
-    if (userTextInput) userTextInput.disabled = false;
-    if (sendBtn) sendBtn.disabled = false;
+  function setTab(tab) {
+    el.app.dataset.tab = tab;
+    document.querySelectorAll(".tabbar button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
+  }
 
-    requestMicPermission().then((ok) => {
-        if (ok) startContinuousListening();
-    });
-
-    document.addEventListener("click", () => {
-        if (!isListening && micPermissionGranted) {
-            startContinuousListening();
-        }
-    }, { once: false });
-
-    if (startCallBtn) startCallBtn.addEventListener("click", startCall);
-    if (endCallBtn) endCallBtn.addEventListener("click", endCall);
-    if (downloadTranscriptBtn) downloadTranscriptBtn.addEventListener("click", downloadTranscript);
-
-    if (requestMicBtn) {
-        requestMicBtn.addEventListener("click", async () => {
-            const ok = await requestMicPermission();
-            if (ok) {
-                startContinuousListening();
-            }
-        });
+  function init() {
+    el.callBtn.addEventListener("click", toggleCall);
+    el.callBtnMini.addEventListener("click", toggleCall);
+    const toggleVoice = () => (S.voiceOn ? disableVoice() : enableVoice());
+    el.micBtn.addEventListener("click", toggleVoice);
+    el.composerMic.addEventListener("click", toggleVoice);
+    if (!SpeechRec) {
+      el.micBtn.title = el.composerMic.title = "Voice input needs Chrome or Edge";
+      el.micLabel.textContent = "Voice needs Chrome / Edge";
     }
 
-    // Chat Text Form Submission
-    if (chatForm) {
-        chatForm.addEventListener("submit", async (e) => {
-            e.preventDefault();
-            const text = userTextInput ? userTextInput.value.trim() : "";
-            if (text) {
-                if ("speechSynthesis" in window && isSpeaking) {
-                    window.speechSynthesis.cancel();
-                    isSpeaking = false;
-                }
-                addToOutput(text, "user");
-                await sendInput(text);
-                userTextInput.value = "";
-            }
-        });
-    }
-
-    if (clearHistoryBtn) {
-        clearHistoryBtn.addEventListener("click", () => {
-            callHistory = [];
-            if (ivrOutput) {
-                ivrOutput.innerHTML = `
-                    <div class="welcome-card">
-                        <h3>Welcome to IVR Voice Simulator</h3>
-                        <p>Speak naturally, type in the chat bar below, or use the keypad!</p>
-                    </div>`;
-            }
-        });
-    }
-
-    // Keypad Click Handlers
-    keypadKeys.forEach((key) => {
-        key.addEventListener("click", async () => {
-            const keyValue = key.getAttribute("data-key");
-            if (keyValue) {
-                if ("speechSynthesis" in window && isSpeaking) {
-                    window.speechSynthesis.cancel();
-                    isSpeaking = false;
-                }
-                addToOutput(`Key pressed: ${keyValue}`, "user");
-                await sendInput(keyValue);
-            }
-        });
+    el.ttsToggle.setAttribute("aria-pressed", String(S.ttsOn));
+    el.ttsToggle.addEventListener("click", () => {
+      S.ttsOn = !S.ttsOn;
+      localStorage.setItem("ivr.tts", S.ttsOn ? "on" : "off");
+      el.ttsToggle.setAttribute("aria-pressed", String(S.ttsOn));
+      if (!S.ttsOn) stopSpeaking();
+      toast(S.ttsOn ? "Assistant voice on" : "Assistant voice muted");
     });
 
-    // Sample Train Pills Handlers
-    trainPills.forEach((pill) => {
-        pill.addEventListener("click", async () => {
-            const trainNum = pill.getAttribute("data-train");
-            if (trainNum) {
-                if ("speechSynthesis" in window && isSpeaking) {
-                    window.speechSynthesis.cancel();
-                    isSpeaking = false;
-                }
-                addToOutput(`Selected train ${trainNum}`, "user");
-                await sendInput(trainNum);
-            }
-        });
+    el.composer.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const v = el.textInput.value.trim();
+      if (!v) return;
+      el.textInput.value = "";
+      send(v, "text");
     });
 
-    // Suggestion Chips Handlers
-    suggestionChips.forEach((chip) => {
-        chip.addEventListener("click", async () => {
-            const text = chip.getAttribute("data-input");
-            if (text) {
-                if ("speechSynthesis" in window && isSpeaking) {
-                    window.speechSynthesis.cancel();
-                    isSpeaking = false;
-                }
-                addToOutput(text, "user");
-                await sendInput(text);
-            }
-        });
+    el.keypad.addEventListener("click", (e) => {
+      const key = e.target.closest(".key")?.dataset.key;
+      if (key) pressKey(key);
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.target.closest("input, textarea") || e.metaKey || e.ctrlKey || e.altKey) return;
+      if ("0123456789*#".includes(e.key) && e.key.length === 1) { e.preventDefault(); pressKey(e.key); }
+      else if (e.key === "Backspace" && S.digitBuf) { e.preventDefault(); S.digitBuf = S.digitBuf.slice(0, -1); renderDigitEntry(); }
+      else if (e.key === "Enter" && S.digitBuf) { e.preventDefault(); submitDigits(); }
     });
 
-    // Keyboard Listener
-    document.addEventListener("keydown", async (e) => {
-        if (["INPUT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
-
-        const allowedKeys = "0123456789*#";
-        if (allowedKeys.includes(e.key)) {
-            if ("speechSynthesis" in window && isSpeaking) {
-                window.speechSynthesis.cancel();
-                isSpeaking = false;
-            }
-            addToOutput(`Key pressed: ${e.key}`, "user");
-            await sendInput(e.key);
-        }
+    document.querySelectorAll(".try").forEach((b) => b.addEventListener("click", () => send(b.dataset.say, "tap")));
+    el.exportJson.addEventListener("click", exportJson);
+    el.exportTxt.addEventListener("click", exportTxt);
+    el.clearBtn.addEventListener("click", () => {
+      if (S.sessionId) { el.stream.replaceChildren(h("div", { class: "track", id: "track" })); addNote("View cleared — the call is still connected."); }
+      else location.reload();
     });
-});
+    document.querySelectorAll(".tabbar button").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
+
+    if ("speechSynthesis" in window) speechSynthesis.onvoiceschanged = () => (S.voice = pickVoice());
+    setInterval(() => (el.boardClock.textContent = nowTime()), 1000);
+    el.boardClock.textContent = nowTime();
+
+    renderBoardIdle();
+    renderSuggestions();
+    checkHealth();
+    requestAnimationFrame(drawOrb);
+  }
+
+  document.addEventListener("DOMContentLoaded", init);
+})();

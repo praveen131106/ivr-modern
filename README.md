@@ -4,7 +4,7 @@
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.100%2B-009688.svg)](https://fastapi.tiangolo.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE.md)
-[![Tests: Passing](https://img.shields.io/badge/Tests-10%2F10%20Passed-success.svg)](#-testing)
+[![Tests: Passing](https://img.shields.io/badge/Tests-37%2F37%20Passed-success.svg)](#-testing)
 
 A complete, production-ready **Conversational IVR Modernization Framework** designed to transform traditional DTMF (keypad-only) telephony IVR systems into an AI-driven, speech-enabled conversational assistant for train enquiry and passenger support services.
 
@@ -26,7 +26,7 @@ This project **modernizes legacy IVR architectures** by introducing:
 1. **Dual Interaction Model**: Seamlessly handles keypad (DTMF 0-9, *, #), direct text queries, and natural speech inputs.
 2. **Intent Recognition & Gemini AI**: Uses Google Gemini AI (`google-genai` SDK) with pattern-matching fallback, fuzzy string distance scoring, and entity extraction to understand complex user queries.
 3. **Dynamic State-Machine Engine**: JSON-driven flow transitions supporting over 10 distinct railway enquiry services with automatic state recovery and context collection.
-4. **Interactive Single-Page Viewport Simulator**: Full-featured non-scrolling UI simulating call control, real-time timer, Web Speech API (STT & TTS), text input, call history, and downloadable JSON transcripts.
+4. **"Signal Box" Web Console (v2 UI)**: A railway-signal-box themed, fully responsive console: animated voice orb, split-flap departure board, DTMF keypad with real tones and digit buffering, boarding-pass result cards, ticket wallet, Web Speech API (STT & TTS with barge-in) and JSON/TXT transcript export.
 
 ---
 
@@ -48,6 +48,23 @@ This project **modernizes legacy IVR architectures** by introducing:
   - 🎧 Customer Support Agent Handoff
 - 📊 **Session & Call Logging**: In-memory session handling with persistent JSON call transcript generation (`backend/logs/` or `/tmp/logs`).
 - 🧪 **100% Verified Test Suite**: Automated Pytest unit test coverage for FastAPI endpoints, health checks, and state transitions.
+
+---
+
+## 🖥️ The Signal Box UI (v2)
+
+| Area | What it does |
+|------|--------------|
+| **Handset** (left) | Animated voice orb (reacts to listening / speaking / thinking), split-flap call timer, hands-free toggle with live captions, DTMF keypad with real dual-tone sounds. When the IVR asks for a PNR or train number the keypad switches to **digit-entry mode**: dial the digits, `#` sends, `*` erases (auto-sends when complete). |
+| **Live line** (centre) | The conversation as a journey track. Every answer can carry a **result card**: boarding pass (booking), cancelled pass with refund, live-status route line, timetable, seat meter, fare, PNR status, clickable train list. Context-aware suggestion chips change with what the IVR is waiting for. |
+| **Departure board** (right) | Split-flap "Now serving" board showing the active service, the live keypad menu (click any row to press it), and a **ticket wallet** of tickets booked on the call. |
+| **Responsive** | Three columns on desktop, two on tablet, and a tabbed single-pane layout (Keypad / Line / Board) on phones. |
+
+Fonts are self-hosted (`frontend/fonts`, SIL OFL), so the UI has no third-party runtime dependencies.
+
+## 🔐 Serverless-safe sessions
+
+Vercel runs the API as short-lived serverless instances that do not share memory. Every response therefore carries a signed `session_token` (zlib-compressed session JSON + HMAC-SHA256). The browser sends it back with each turn and the backend restores the conversation if the instance has no (or an older) copy. Set `SESSION_SECRET` in the Vercel project for an explicit signing key; otherwise one is derived from the deployment's existing secrets.
 
 ---
 
@@ -86,20 +103,10 @@ Run all unit tests:
 python -m pytest -v
 ```
 
-Expected Output:
-```
-test_api.py::test_healthcheck_endpoint PASSED                            [ 10%]
-test_api.py::test_session_lifecycle PASSED                               [ 20%]
-test_api.py::test_invalid_session_rejected PASSED                        [ 30%]
-test_api.py::test_flows_listing PASSED                                   [ 40%]
-test_api_endpoints.py::test_root_endpoint[asyncio] PASSED                [ 50%]
-test_api_endpoints.py::test_session_lifecycle[asyncio] PASSED            [ 60%]
-test_api_endpoints.py::test_healthcheck[asyncio] PASSED                  [ 70%]
-test_flow_manager.py::test_flows_are_loaded PASSED                       [ 80%]
-test_flow_manager.py::test_keypad_transition_to_booking PASSED           [ 90%]
-test_flow_manager.py::test_invalid_input_recovers PASSED                 [100%]
+The suite has **37 tests**: API endpoints, flow manager unit tests, and `test_conversations.py`, which drives full caller journeys (1-shot booking, keypad validation, `*`/`0` navigation, PNR/cancellation linkage, signed-token session restore across simulated serverless instances, tamper rejection, Gemini fallback with a mocked client).
 
-======================== 10 passed in 0.20s ========================
+```
+37 passed
 ```
 
 ---

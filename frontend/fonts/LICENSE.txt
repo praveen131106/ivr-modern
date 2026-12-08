@@ -1,0 +1,2 @@
+Bricolage Grotesque, JetBrains Mono and Instrument Serif are licensed under the SIL Open Font License 1.1.
+Files taken from the @fontsource npm packages (v5.3.1). https://openfontlicense.org

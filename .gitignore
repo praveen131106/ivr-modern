@@ -54,3 +54,6 @@ node_modules/
 *.tmp
 *.bak
 *.cache
+
+# Personal study guide (kept local only)
+PROJECT_GUIDE.md

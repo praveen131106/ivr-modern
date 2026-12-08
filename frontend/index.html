@@ -1,131 +1,209 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Train IVR Modernization Framework — AI Voice Simulator</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Signal Box — Conversational Train Enquiry IVR</title>
+  <meta name="description" content="A voice-first, AI-assisted train enquiry IVR. Speak, type or dial to book tickets, check live status, PNR, fares and more.">
+  <meta name="theme-color" content="#0d1015">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230d1015'/%3E%3Ccircle cx='32' cy='22' r='9' fill='%23f5b13d'/%3E%3Ccircle cx='32' cy='44' r='9' fill='none' stroke='%2343d19e' stroke-width='4'/%3E%3C/svg%3E">
+  <link rel="preload" href="fonts/bricolage-grotesque-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/jetbrains-mono-latin-500-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
 </head>
 <body>
-    <div class="app-viewport">
-        <!-- Top App Header -->
-        <header class="app-header">
-            <div class="brand">
-                <span class="brand-icon">🚂</span>
-                <div>
-                    <h1>Conversational IVR System</h1>
-                    <p class="brand-subtitle">Train Enquiry Modernization Framework</p>
-                </div>
+  <div class="grain" aria-hidden="true"></div>
+
+  <div class="app" id="app" data-call="idle" data-voice="off" data-tab="journey">
+    <!-- ============ Top bar ============ -->
+    <header class="topbar">
+      <a class="brand" href="./" aria-label="Signal Box home">
+        <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true">
+          <rect x="16.5" y="24" width="7" height="14" rx="1.5" class="bm-post"/>
+          <rect x="9" y="2" width="22" height="26" rx="11" class="bm-head"/>
+          <circle cx="20" cy="10" r="4.2" class="bm-amber"/>
+          <circle cx="20" cy="20" r="4.2" class="bm-green"/>
+        </svg>
+        <span class="brand-text">
+          <strong>Signal&nbsp;Box</strong>
+          <em>conversational train enquiry</em>
+        </span>
+      </a>
+
+      <div class="topbar-meta">
+        <span class="chip chip-engine" id="engineChip" title="Language understanding engine">
+          <span class="lamp" id="engineLamp"></span>
+          <span id="engineText">Checking engine…</span>
+        </span>
+        <span class="chip chip-latency hide-sm" id="latencyChip" title="Round-trip time of the last request">— ms</span>
+        <button class="icon-btn" id="ttsToggle" aria-pressed="true" title="Assistant voice on/off">
+          <svg viewBox="0 0 24 24" class="i-on"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16 8.5a4.5 4.5 0 0 1 0 7M18.5 6a8 8 0 0 1 0 12" fill="none"/></svg>
+          <svg viewBox="0 0 24 24" class="i-off"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M17 9l5 6M22 9l-5 6" fill="none"/></svg>
+          <span class="sr-only">Toggle assistant voice</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- ============ Main console ============ -->
+    <main class="console">
+
+      <!-- ---------- Column 1 : Handset ---------- -->
+      <section class="col handset" id="paneHandset" aria-label="Call controls and keypad">
+        <div class="orb-wrap">
+          <div class="orb" id="orb" data-mode="idle">
+            <span class="ring r1"></span><span class="ring r2"></span><span class="ring r3"></span>
+            <canvas id="waveCanvas" width="320" height="320" aria-hidden="true"></canvas>
+            <button class="call-btn" id="callBtn" aria-label="Start call">
+              <svg viewBox="0 0 24 24" class="i-call"><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1L6.6 10.8z"/></svg>
+              <span class="call-label" id="callLabel">Start call</span>
+            </button>
+          </div>
+          <div class="call-readout">
+            <div class="flap-timer" id="callTimer" aria-label="Call duration">
+              <span>0</span><span>0</span><i>:</i><span>0</span><span>0</span>
             </div>
-            <div class="engine-badge" id="engineBadge">
-                <span class="pulse-dot"></span>
-                <span id="engineText">Engine: Local NLP</span>
+            <div class="call-status" id="callStatus" role="status">Line idle</div>
+          </div>
+        </div>
+
+        <div class="voice-row">
+          <button class="pill-btn" id="micBtn" aria-pressed="false">
+            <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3" fill="none"/></svg>
+            <span id="micLabel">Hands-free off</span>
+          </button>
+          <div class="live-caption" id="liveCaption" aria-live="polite"></div>
+        </div>
+
+        <div class="mic-alert" id="micAlert" hidden>
+          <strong>Microphone blocked.</strong>
+          <span>Click the lock or tune icon left of <code id="hostName">this site</code> in the address bar, set <b>Microphone → Allow</b>, then press the mic button again. You can still type or dial.</span>
+        </div>
+
+        <div class="dialpad">
+          <div class="digit-entry" id="digitEntry" hidden>
+            <div class="digit-entry-head">
+              <span id="digitLabel">Enter PNR</span>
+              <span class="digit-hint"><kbd>#</kbd> send · <kbd>*</kbd> erase</span>
             </div>
-        </header>
+            <div class="digit-slots" id="digitSlots"></div>
+          </div>
+          <div class="keypad" id="keypad" role="group" aria-label="Telephone keypad">
+            <button class="key" data-key="1"><b>1</b><small>&nbsp;</small></button>
+            <button class="key" data-key="2"><b>2</b><small>ABC</small></button>
+            <button class="key" data-key="3"><b>3</b><small>DEF</small></button>
+            <button class="key" data-key="4"><b>4</b><small>GHI</small></button>
+            <button class="key" data-key="5"><b>5</b><small>JKL</small></button>
+            <button class="key" data-key="6"><b>6</b><small>MNO</small></button>
+            <button class="key" data-key="7"><b>7</b><small>PQRS</small></button>
+            <button class="key" data-key="8"><b>8</b><small>TUV</small></button>
+            <button class="key" data-key="9"><b>9</b><small>WXYZ</small></button>
+            <button class="key key-sym" data-key="*"><b>✱</b><small>menu</small></button>
+            <button class="key" data-key="0"><b>0</b><small>repeat</small></button>
+            <button class="key key-sym" data-key="#"><b>#</b><small>enter</small></button>
+          </div>
+        </div>
+      </section>
 
-        <!-- Main Viewport Split Grid -->
-        <main class="main-grid">
-            <!-- Left Column: Dialer & Keypad Panel -->
-            <section class="panel dialer-panel">
-                <!-- Call Status & Timer Bar -->
-                <div class="status-card">
-                    <div class="status-indicator">
-                        <span class="status-dot" id="statusDot"></span>
-                        <span id="callStatus" class="status-text">Ready</span>
-                    </div>
-                    <div id="callTimer" class="timer-display">00:00</div>
-                </div>
+      <!-- ---------- Column 2 : Journey (conversation) ---------- -->
+      <section class="col journey" id="paneJourney" aria-label="Conversation">
+        <div class="journey-head">
+          <div>
+            <span class="eyebrow">Live line</span>
+            <h2 class="journey-title" id="journeyTitle">Awaiting departure</h2>
+          </div>
+          <div class="journey-actions">
+            <button class="mini-call" id="callBtnMini" aria-label="Start or end call">
+              <svg viewBox="0 0 24 24"><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1L6.6 10.8z"/></svg>
+              <span id="miniLabel">Call</span>
+            </button>
+            <button class="ghost-btn" id="exportTxt" disabled title="Download transcript as text">TXT</button>
+            <button class="ghost-btn" id="exportJson" disabled title="Download transcript as JSON">JSON</button>
+            <button class="ghost-btn" id="clearBtn" title="Clear the conversation view">Clear</button>
+          </div>
+        </div>
 
-                <!-- Call Control Actions -->
-                <div class="control-actions">
-                    <button id="startCall" class="btn btn-start">
-                        <span class="btn-icon">📞</span> Start Call
-                    </button>
-                    <button id="endCall" class="btn btn-end" disabled>
-                        <span class="btn-icon">📴</span> End Call
-                    </button>
-                </div>
+        <div class="stream" id="stream" aria-live="polite" aria-relevant="additions">
+          <!-- Empty state / hero -->
+          <div class="hero" id="hero">
+            <p class="hero-kicker">Platform open · 24 × 7</p>
+            <h1 class="hero-title">Say where you're<br><em>going.</em></h1>
+            <p class="hero-copy">An IVR that listens. Book, track and change train journeys by
+              talking naturally, typing, or dialling the keypad the old-fashioned way.</p>
+            <div class="hero-tries">
+              <button class="try" data-say="Book AC 3 tier on Godavari Express"><span>Try saying</span>“Book AC 3 tier on Godavari Express”</button>
+              <button class="try" data-say="Is the Shatabdi running late?"><span>Try saying</span>“Is the Shatabdi running late?”</button>
+              <button class="try" data-say="Trains from Hyderabad to Visakhapatnam"><span>Try saying</span>“Trains from Hyderabad to Visakhapatnam”</button>
+            </div>
+            <ul class="hero-modes">
+              <li><span class="mode-ico">◉</span> Speak hands-free</li>
+              <li><span class="mode-ico">⌨</span> Type a request</li>
+              <li><span class="mode-ico">#</span> Dial 0–9</li>
+            </ul>
+          </div>
+        </div>
 
-                <!-- DTMF Keypad Grid -->
-                <div class="keypad-card">
-                    <div class="keypad">
-                        <button class="key" data-key="1"><span class="num">1</span></button>
-                        <button class="key" data-key="2"><span class="num">2</span><span class="sub">ABC</span></button>
-                        <button class="key" data-key="3"><span class="num">3</span><span class="sub">DEF</span></button>
-                        <button class="key" data-key="4"><span class="num">4</span><span class="sub">GHI</span></button>
-                        <button class="key" data-key="5"><span class="num">5</span><span class="sub">JKL</span></button>
-                        <button class="key" data-key="6"><span class="num">6</span><span class="sub">MNO</span></button>
-                        <button class="key" data-key="7"><span class="num">7</span><span class="sub">PQRS</span></button>
-                        <button class="key" data-key="8"><span class="num">8</span><span class="sub">TUV</span></button>
-                        <button class="key" data-key="9"><span class="num">9</span><span class="sub">WXYZ</span></button>
-                        <button class="key" data-key="*"><span class="num">*</span></button>
-                        <button class="key" data-key="0"><span class="num">0</span></button>
-                        <button class="key" data-key="#"><span class="num">#</span></button>
-                    </div>
-                </div>
+        <div class="composer">
+          <div class="suggestions" id="suggestions" role="toolbar" aria-label="Suggested replies"></div>
+          <form class="composer-bar" id="composer" autocomplete="off">
+            <button type="button" class="composer-mic" id="composerMic" aria-label="Toggle hands-free voice">
+              <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3" fill="none"/></svg>
+            </button>
+            <input id="textInput" type="text" maxlength="300" placeholder="Type a request — e.g. “PNR status 4521873690”" aria-label="Type your request">
+            <button type="submit" class="composer-send" id="sendBtn" aria-label="Send">
+              <svg viewBox="0 0 24 24"><path d="M4 12h14M13 6l6 6-6 6" fill="none"/></svg>
+            </button>
+          </form>
+        </div>
+      </section>
 
-                <!-- Quick Sample Train Selector -->
-                <div class="train-shortcuts-card">
-                    <span class="shortcuts-title">⚡ Quick Sample Trains:</span>
-                    <div class="train-pills">
-                        <button class="train-pill" data-train="12718">12718 Godavari Exp</button>
-                        <button class="train-pill" data-train="17018">17018 Secunderabad Exp</button>
-                        <button class="train-pill" data-train="12009">12009 Shatabdi Exp</button>
-                        <button class="train-pill" data-train="12345">12345 Rajdhani Exp</button>
-                    </div>
-                </div>
-            </section>
+      <!-- ---------- Column 3 : Departure board ---------- -->
+      <section class="col board" id="paneBoard" aria-label="Menu, journey status and tickets">
+        <div class="board-panel">
+          <div class="board-head">
+            <span class="eyebrow">Now serving</span>
+            <span class="board-clock" id="boardClock">--:--</span>
+          </div>
+          <div class="flap-row" id="flapFlow" aria-live="polite"></div>
+          <div class="board-sub">
+            <span id="flapState">Line idle</span>
+            <span class="expects" id="expectsTag" hidden></span>
+          </div>
+        </div>
 
-            <!-- Right Column: Conversational Stream Panel -->
-            <section class="panel chat-panel">
-                <div class="chat-header">
-                    <span class="chat-title">💬 Live Call Transcript</span>
-                    <span id="micStatus" class="mic-status-label">Mic Inactive</span>
-                </div>
+        <div class="board-panel grow">
+          <div class="board-head">
+            <span class="eyebrow">Departures · keypad menu</span>
+          </div>
+          <ol class="menu-board" id="menuBoard"></ol>
+        </div>
 
-                <!-- Onscreen Mic Permission Unblock Banner -->
-                <div id="micPermissionBanner" class="mic-banner hidden">
-                    <div class="banner-content">
-                        <span>⚠️ <strong>Microphone Access Needed:</strong> Click below to allow mic or unblock in address bar.</span>
-                        <button id="requestMicBtn" class="btn btn-banner">🎤 Enable Mic Access</button>
-                    </div>
-                </div>
+        <div class="board-panel wallet-panel">
+          <div class="board-head">
+            <span class="eyebrow">Ticket wallet</span>
+            <span class="count" id="walletCount">0</span>
+          </div>
+          <div class="wallet" id="wallet">
+            <p class="wallet-empty">Tickets you book on this call appear here. Tap one to check or cancel it.</p>
+          </div>
+        </div>
 
-                <!-- Chat Stream Area -->
-                <div id="ivrOutput" class="chat-stream">
-                    <div class="welcome-card">
-                        <h3>Welcome to IVR Voice Simulator</h3>
-                        <p>Click <strong>"Start Call"</strong> to begin. You can speak hands-free, type in the chat bar below, or use the keypad!</p>
-                    </div>
-                </div>
+        <div class="session-foot">
+          <span>Session <code id="sessionId">—</code></span>
+          <span><b id="turnCount">0</b> turns</span>
+        </div>
+      </section>
+    </main>
 
-                <!-- Text Input Bar for direct typing -->
-                <form id="chatForm" class="chat-input-bar">
-                    <input type="text" id="userTextInput" placeholder="Type your query here or just speak hands-free..." autocomplete="off" disabled>
-                    <button type="submit" id="sendBtn" class="btn btn-send" disabled>Send</button>
-                </form>
+    <!-- Mobile tab bar -->
+    <nav class="tabbar" aria-label="Sections">
+      <button data-tab="handset"><svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="1.6"/><circle cx="12" cy="6" r="1.6"/><circle cx="18" cy="6" r="1.6"/><circle cx="6" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18" cy="12" r="1.6"/><circle cx="6" cy="18" r="1.6"/><circle cx="12" cy="18" r="1.6"/><circle cx="18" cy="18" r="1.6"/></svg>Keypad</button>
+      <button data-tab="journey" class="on"><svg viewBox="0 0 24 24"><path d="M4 5h16v10H9l-5 4z" fill="none"/></svg>Line</button>
+      <button data-tab="board"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2" fill="none"/><path d="M3 10h18M8 5v14" fill="none"/></svg>Board<span class="tab-badge" id="tabBadge" hidden>0</span></button>
+    </nav>
 
-                <!-- Quick Suggestion Chips -->
-                <div class="suggestion-chips">
-                    <button class="chip" data-input="Book a ticket">🎟️ Book Ticket</button>
-                    <button class="chip" data-input="Check train status">📍 Train Status</button>
-                    <button class="chip" data-input="Check PNR status">🔍 PNR Status</button>
-                    <button class="chip" data-input="Fare enquiry">💰 Fare Enquiry</button>
-                    <button class="chip" data-input="Talk to agent">🎧 Support Agent</button>
-                </div>
+    <div class="toasts" id="toasts" aria-live="assertive"></div>
+  </div>
 
-                <!-- Panel Footer Actions -->
-                <div class="chat-footer">
-                    <button id="clearHistory" class="btn btn-secondary">Clear History</button>
-                    <button id="downloadTranscript" class="btn btn-primary" disabled>📥 Download Transcript</button>
-                </div>
-            </section>
-        </main>
-    </div>
-
-    <script src="script.js"></script>
+  <script src="script.js"></script>
 </body>
 </html>
