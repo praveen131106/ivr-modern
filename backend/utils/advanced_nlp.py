@@ -30,6 +30,7 @@ GEMINI_CLIENT = None
 GEMINI_TYPES = None
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+GEMINI_STATUS = {"last_ok": None, "last_error": None}  # diagnostics for /health (never contains the key)
 
 if GEMINI_API_KEY:
     try:
@@ -239,12 +240,16 @@ class AdvancedNLP:
             if text.startswith("```"):
                 text = re.sub(r"^```(?:json)?\n|\n```$", "", text, flags=re.MULTILINE)
             data = json.loads(text)
+            GEMINI_STATUS["last_ok"] = True
             if data.get("target") in VALID_TARGETS:
                 data["engine"] = "gemini"
                 data["confidence"] = float(data.get("confidence") or 0)
                 return data
         except Exception as e:
             print(f"Gemini API note (falling back to local engine): {e}")
+            msg = str(e).replace(GEMINI_API_KEY or "\x00", "***")
+            GEMINI_STATUS["last_ok"] = False
+            GEMINI_STATUS["last_error"] = f"{type(e).__name__}: {msg[:160]}"
         return None
 
     # ----------------------------------------------------------------- intent

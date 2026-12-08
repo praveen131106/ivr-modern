@@ -218,6 +218,7 @@ def health():
         "uptime_seconds": uptime,
         "active_sessions": len(sessions),
         "gemini_active": advanced_nlp.is_gemini_active(),
+        "gemini_status": __import__("advanced_nlp").GEMINI_STATUS,
         "flows_loaded": len(flow_manager.flows_cache),
     }
 
