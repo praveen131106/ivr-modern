@@ -18,6 +18,32 @@ A complete, production-ready **Conversational IVR Modernization Framework** desi
 
 ---
 
+## 📸 Screenshots
+
+**Desktop: one-sentence booking.** "Book AC 3 tier on Godavari Express" is understood in one go and returns a boarding pass.
+
+![Booking confirmed with a boarding-pass card](docs/screenshots/02-booking-boarding-pass.png)
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/01-home.png" alt="Start screen"><br><sub><b>Start screen:</b> speak, type, or dial</sub></td>
+    <td width="50%"><img src="docs/screenshots/03-keypad-pnr-entry.png" alt="Keypad PNR entry"><br><sub><b>Classic keypad:</b> dial a 10-digit PNR, <code>#</code> to send; ticket wallet on the right</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/screenshots/04-status-and-routes.png" alt="Live status and trains between stations"><br><sub><b>Live status and route search:</b> tap any train in the list to book it</sub></td>
+  </tr>
+</table>
+
+**Mobile:** one pane at a time, switched with the bottom tab bar.
+
+<p>
+  <img src="docs/screenshots/05-mobile-line.png" alt="Mobile conversation" width="30%">
+  &nbsp;<img src="docs/screenshots/06-mobile-keypad.png" alt="Mobile keypad" width="30%">
+  &nbsp;<img src="docs/screenshots/07-mobile-board.png" alt="Mobile departure board" width="30%">
+</p>
+
+---
+
 ## 🌟 Overview & Problem Solved
 
 Traditional Interactive Voice Response (IVR) systems rely heavily on rigid touch-tone keypads (DTMF) and deep nested branching. Callers often struggle with long voice prompts, rigid navigation paths, and lack of flexibility.
