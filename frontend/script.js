@@ -39,6 +39,7 @@
     meta: { flow: null, input_mode: "menu", expects: null, digits: null },
     options: {}, bookings: [], digitBuf: "", pendingEnd: false,
     voiceOn: false, listening: false, speaking: false, lastUtter: "",
+    micPaused: false, echoGuardUntil: 0, resumeTimer: null, currentUtter: null, ttsWatchdog: null,
     ttsOn: localStorage.getItem("ivr.tts") !== "off",
     recog: null, micStream: null, analyser: null, audioCtx: null, voice: null,
   };
@@ -604,6 +605,36 @@
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
   const norm = (s) => s.toLowerCase().replace(/[^a-z0-9 ]/g, "").replace(/\s+/g, " ").trim();
 
+  // Half-duplex voice: the browser's echo cancellation does not cover its own
+  // speech synthesis, so the mic is paused while the IVR speaks and reopened
+  // shortly after (ECHO_TAIL_MS skips the room echo). Interrupt by tapping the
+  // mic button, pressing a key or typing.
+  const ECHO_TAIL_MS = 900;
+
+  function pauseListening() {
+    S.micPaused = true;
+    clearTimeout(S.resumeTimer);
+    if (S.recog && S.listening) { try { S.recog.abort(); } catch {} }
+    el.caption.textContent = "";
+    setVoiceUi();
+  }
+
+  function resumeListening(delay = ECHO_TAIL_MS) {
+    clearTimeout(S.resumeTimer);
+    S.resumeTimer = setTimeout(() => {
+      if (S.speaking) return;
+      S.micPaused = false;
+      if (S.voiceOn && S.recog && !S.listening) { try { S.recog.start(); } catch {} }
+      setVoiceUi();
+    }, delay);
+  }
+
+  /** Last line of defence: a long phrase that is a slice of what we just said is our own echo. */
+  function isEcho(n) {
+    if (!S.lastUtter || !n) return false;
+    return n.split(" ").length >= 4 && S.lastUtter.includes(n);
+  }
+
   function initRecognition() {
     if (!SpeechRec) return null;
     const r = new SpeechRec();
@@ -612,6 +643,8 @@
     r.lang = "en-IN";
     r.onstart = () => { S.listening = true; setVoiceUi(); };
     r.onresult = (ev) => {
+      // Anything heard while the IVR is talking (or in its echo tail) is the IVR itself.
+      if (S.speaking || S.micPaused || Date.now() < S.echoGuardUntil) { el.caption.textContent = ""; return; }
       let interim = "";
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
         const res = ev.results[i];
@@ -619,16 +652,10 @@
         if (!text) continue;
         if (!res.isFinal) { interim += text + " "; continue; }
         el.caption.textContent = "";
-        // Self-echo: ignore the microphone hearing our own TTS voice.
-        const n = norm(text);
-        if (S.lastUtter && n.length > 3 && (S.lastUtter.includes(n) || n.includes(S.lastUtter.slice(0, 24)))) continue;
+        if (isEcho(norm(text))) continue;
         send(text, "voice");
       }
-      if (interim) {
-        el.caption.textContent = `“${interim.trim()}”`;
-        // Barge-in: real speech over the assistant cuts the assistant off.
-        if (S.speaking && !S.lastUtter.includes(norm(interim))) stopSpeaking();
-      }
+      if (interim) el.caption.textContent = `“${interim.trim()}”`;
     };
     r.onerror = (ev) => {
       if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
@@ -639,7 +666,9 @@
     r.onend = () => {
       S.listening = false;
       el.caption.textContent = "";
-      if (S.voiceOn) setTimeout(() => { try { S.recog && S.voiceOn && !S.listening && S.recog.start(); } catch {} }, 250);
+      if (S.voiceOn && !S.micPaused && !S.speaking) {
+        setTimeout(() => { try { S.recog && S.voiceOn && !S.micPaused && !S.speaking && !S.listening && S.recog.start(); } catch {} }, 250);
+      }
       setVoiceUi();
     };
     return r;
@@ -668,7 +697,8 @@
     S.voiceOn = true;
     localStorage.setItem("ivr.voice", "on");
     S.recog = S.recog || initRecognition();
-    try { S.recog.start(); } catch { /* already running */ }
+    if (S.speaking) S.micPaused = true; // opens automatically when the IVR stops talking
+    else { S.micPaused = false; try { S.recog.start(); } catch { /* already running */ } }
     setVoiceUi();
     if (!auto) toast("Hands-free on — just speak", "ok");
   }
@@ -687,7 +717,9 @@
   function setVoiceUi() {
     el.app.dataset.voice = S.voiceOn ? "on" : "off";
     el.micBtn.setAttribute("aria-pressed", String(S.voiceOn));
-    el.micLabel.textContent = S.voiceOn ? (S.listening ? "Listening — speak anytime" : "Hands-free on") : "Hands-free off";
+    el.micLabel.textContent = !S.voiceOn ? "Hands-free off"
+      : S.speaking ? "IVR speaking — tap to interrupt"
+      : S.listening ? "Listening — speak now" : "Hands-free on";
     if (!S.speaking && S.call !== "connecting") setOrb(S.voiceOn ? "listening" : "idle");
   }
 
@@ -719,34 +751,57 @@
   }
 
   function speak(text) {
-    if (!("speechSynthesis" in window)) return;
-    speechSynthesis.cancel();
-    if (!S.ttsOn) return;
+    if (!("speechSynthesis" in window) || !S.ttsOn) return;
+    stopSpeaking(false);
     const spoken = text
       .replace(/₹\s?([\d,]+)/g, "$1 rupees")
       .replace(/\b\d{5,10}\b/g, (m) => m.split("").join(" "))
       .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, "");
-    S.lastUtter = norm(spoken);
     const u = new SpeechSynthesisUtterance(spoken);
     S.voice = S.voice || pickVoice();
     if (S.voice) u.voice = S.voice;
     u.rate = 1.02;
-    u.onstart = () => { S.speaking = true; setOrb("speaking"); };
+    S.currentUtter = u;
+    S.speaking = true;
+    S.lastUtter = norm(spoken);
+    pauseListening(); // close the mic BEFORE any sound comes out
+    setOrb("speaking");
+
+    const startedAt = Date.now();
     const done = () => {
+      if (S.currentUtter !== u) return; // a cancelled, older utterance finishing late
+      clearInterval(S.ttsWatchdog);
+      S.currentUtter = null;
       S.speaking = false;
-      setTimeout(() => { if (!S.speaking) S.lastUtter = ""; }, 900);
+      S.echoGuardUntil = Date.now() + ECHO_TAIL_MS;
+      setTimeout(() => { if (!S.speaking) S.lastUtter = ""; }, 2500);
       setOrb(S.voiceOn ? "listening" : "idle");
+      resumeListening();
       if (S.pendingEnd) setTimeout(() => endCall("Transferred to agent"), 800);
     };
     u.onend = done;
     u.onerror = done;
+    // Some browsers never fire onend: reopen the mic once the synthesiser is idle.
+    clearInterval(S.ttsWatchdog);
+    S.ttsWatchdog = setInterval(() => {
+      if (Date.now() - startedAt > 1500 && !speechSynthesis.speaking && !speechSynthesis.pending) done();
+    }, 500);
     speechSynthesis.speak(u);
   }
 
-  function stopSpeaking() {
-    if ("speechSynthesis" in window && (S.speaking || speechSynthesis.speaking)) {
-      speechSynthesis.cancel();
-      S.speaking = false;
+  /** Stop the IVR's voice (caller interrupt). Reopens the mic quickly unless `resume` is false. */
+  function stopSpeaking(resume = true) {
+    if (!("speechSynthesis" in window)) return;
+    const wasSpeaking = S.speaking || speechSynthesis.speaking || speechSynthesis.pending;
+    clearInterval(S.ttsWatchdog);
+    S.currentUtter = null;
+    speechSynthesis.cancel();
+    if (!wasSpeaking) return;
+    S.speaking = false;
+    setOrb(S.voiceOn ? "listening" : "idle");
+    if (resume) {
+      S.echoGuardUntil = Date.now() + 300;
+      resumeListening(300);
     }
   }
 
@@ -832,7 +887,8 @@
   function init() {
     el.callBtn.addEventListener("click", toggleCall);
     el.callBtnMini.addEventListener("click", toggleCall);
-    const toggleVoice = () => (S.voiceOn ? disableVoice() : enableVoice());
+    // While the IVR is talking, the mic button means "interrupt", not "turn voice off".
+    const toggleVoice = () => (S.voiceOn && S.speaking ? stopSpeaking() : S.voiceOn ? disableVoice() : enableVoice());
     el.micBtn.addEventListener("click", toggleVoice);
     el.composerMic.addEventListener("click", toggleVoice);
     if (!SpeechRec) {
