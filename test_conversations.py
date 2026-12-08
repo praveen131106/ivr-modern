@@ -234,3 +234,33 @@ def test_gemini_invalid_target_or_error_falls_back_safely(fake_gemini):
     assert Call().say("I need to get to Mumbai tomorrow")["state"] == "main_menu"
     fake_gemini(boom=True)
     assert Call().say("I need to get to Mumbai tomorrow")["state"] == "main_menu"
+
+
+def test_gemini_retired_model_is_replaced_automatically(monkeypatch):
+    import sys
+    mods = [m for name, m in sys.modules.items() if name in ("advanced_nlp", "backend.utils.advanced_nlp")]
+
+    class Models:
+        def __init__(self):
+            self.used = []
+
+        def generate_content(self, model, contents, config):
+            self.used.append(model)
+            if model == "gemini-2.5-flash":
+                raise RuntimeError("404 NOT_FOUND. This model is no longer available to new users")
+            return type("R", (), {"text": '{"target": "flow:booking", "confidence": 0.9}'})()
+
+        def list(self):
+            M = lambda n: type("M", (), {"name": n, "supported_actions": ["generateContent"]})()
+            return [M("models/gemini-2.5-flash"), M("models/gemini-3.0-flash"), M("models/gemini-3.0-pro")]
+
+    models = Models()
+    client = type("C", (), {"models": models})()
+    types = type("T", (), {"GenerateContentConfig": staticmethod(lambda **k: k)})
+    for mod in mods:
+        monkeypatch.setattr(mod, "GEMINI_CLIENT", client)
+        monkeypatch.setattr(mod, "GEMINI_TYPES", types)
+        monkeypatch.setitem(mod.GEMINI_STATUS, "model", "gemini-2.5-flash")
+    r = Call().say("I need to get to Mumbai tomorrow")
+    assert r["flow"] == "booking" and r["engine"] == "gemini"
+    assert models.used == ["gemini-2.5-flash", "gemini-3.0-flash"]

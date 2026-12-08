@@ -4,7 +4,7 @@
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.100%2B-009688.svg)](https://fastapi.tiangolo.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE.md)
-[![Tests: Passing](https://img.shields.io/badge/Tests-37%2F37%20Passed-success.svg)](#-testing)
+[![Tests: Passing](https://img.shields.io/badge/Tests-38%2F38%20Passed-success.svg)](#-testing)
 
 A complete, production-ready **Conversational IVR Modernization Framework** designed to transform traditional DTMF (keypad-only) telephony IVR systems into an AI-driven, speech-enabled conversational assistant for train enquiry and passenger support services.
 
@@ -103,10 +103,10 @@ Run all unit tests:
 python -m pytest -v
 ```
 
-The suite has **37 tests**: API endpoints, flow manager unit tests, and `test_conversations.py`, which drives full caller journeys (1-shot booking, keypad validation, `*`/`0` navigation, PNR/cancellation linkage, signed-token session restore across simulated serverless instances, tamper rejection, Gemini fallback with a mocked client).
+The suite has **38 tests**: API endpoints, flow manager unit tests, and `test_conversations.py`, which drives full caller journeys (1-shot booking, keypad validation, `*`/`0` navigation, PNR/cancellation linkage, signed-token session restore across simulated serverless instances, tamper rejection, Gemini fallback with a mocked client).
 
 ```
-37 passed
+38 passed
 ```
 
 ---

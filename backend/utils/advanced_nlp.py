@@ -30,7 +30,17 @@ GEMINI_CLIENT = None
 GEMINI_TYPES = None
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
-GEMINI_STATUS = {"last_ok": None, "last_error": None}  # diagnostics for /health (never contains the key)
+GEMINI_STATUS = {"last_ok": None, "last_error": None, "model": GEMINI_MODEL}  # /health diagnostics (no key)
+
+
+def _pick_flash_model(names):
+    """Choose the newest stable 'flash' text model from a list of model names."""
+    bad = ("preview", "exp", "image", "tts", "live", "audio", "thinking", "embedding", "vision")
+    clean = [n.split("/", 1)[-1] for n in names]
+    stable = [n for n in clean if "flash" in n and not any(b in n for b in bad)]
+    pool = stable or [n for n in clean if "flash" in n] or clean
+    pool.sort(key=lambda n: ("lite" in n, [-int(x) if x.isdigit() else 0 for x in re.split(r"[-.]", n)]))
+    return pool[0] if pool else None
 
 if GEMINI_API_KEY:
     try:
@@ -204,6 +214,23 @@ class AdvancedNLP:
         return None
 
     # ----------------------------------------------------------------- gemini
+    def _generate(self, prompt: str):
+        """Call Gemini; if the configured model is retired (404), discover a current flash model once and retry."""
+        config = GEMINI_TYPES.GenerateContentConfig(response_mime_type="application/json", temperature=0)
+        try:
+            return GEMINI_CLIENT.models.generate_content(model=GEMINI_STATUS["model"], contents=prompt, config=config)
+        except Exception as e:
+            if "404" not in str(e) and "NOT_FOUND" not in str(e):
+                raise
+            names = [m.name for m in GEMINI_CLIENT.models.list()
+                     if not getattr(m, "supported_actions", None) or "generateContent" in m.supported_actions]
+            replacement = _pick_flash_model(names)
+            if not replacement or replacement == GEMINI_STATUS["model"]:
+                raise
+            print(f"Gemini model {GEMINI_STATUS['model']} unavailable; switching to {replacement}")
+            GEMINI_STATUS["model"] = replacement
+            return GEMINI_CLIENT.models.generate_content(model=replacement, contents=prompt, config=config)
+
     def _call_gemini_nlp(self, user_input: str, current_state: str) -> Optional[Dict[str, Any]]:
         """Query Gemini for intent classification. Returns None on any failure."""
         if not GEMINI_CLIENT:
@@ -228,14 +255,7 @@ class AdvancedNLP:
                 'Respond with JSON only: {"target": string|null, "confidence": number 0..1, "intent": string|null}\n'
                 f"Caller utterance: {json.dumps(user_input)}"
             )
-            response = GEMINI_CLIENT.models.generate_content(
-                model=GEMINI_MODEL,
-                contents=prompt,
-                config=GEMINI_TYPES.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=0,
-                ),
-            )
+            response = self._generate(prompt)
             text = (response.text or "").strip()
             if text.startswith("```"):
                 text = re.sub(r"^```(?:json)?\n|\n```$", "", text, flags=re.MULTILINE)
