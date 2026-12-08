@@ -49,7 +49,7 @@ if GEMINI_API_KEY:
         GEMINI_CLIENT = genai.Client(
             api_key=GEMINI_API_KEY,
             # Hard cap so a slow model call can never hang a caller (ms).
-            http_options=GEMINI_TYPES.HttpOptions(timeout=6000),
+            http_options=GEMINI_TYPES.HttpOptions(timeout=10000),  # API minimum is 10 s
         )
         print("Google Gemini AI SDK initialized successfully for IVR System.")
     except Exception as e:  # pragma: no cover - depends on environment
