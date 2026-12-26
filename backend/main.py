@@ -96,7 +96,8 @@ def decode_session(token: Optional[str]) -> Optional[Dict[str, Any]]:
         return None
     payload, sig = token.split(".")
     expected = _b64e(hmac.new(_secret(), payload.encode(), hashlib.sha256).digest())
-    if not hmac.compare_digest(sig, expected):
+    # Compare bytes: compare_digest raises TypeError on non-ASCII text, which was a 500 error
+    if not hmac.compare_digest(sig.encode(), expected.encode()):
         return None
     try:
         return json.loads(zlib.decompress(_b64d(payload)).decode())

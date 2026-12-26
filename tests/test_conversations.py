@@ -187,6 +187,13 @@ def test_tampered_token_is_rejected():
     assert r.status_code == 404
 
 
+def test_non_ascii_token_is_rejected_not_a_server_error():
+    c = Call()
+    main.sessions.clear()
+    r = client.post("/api/ivr/input", json={"session_id": c.sid, "input": "1", "session_token": "abc.é"})
+    assert r.status_code == 404
+
+
 def test_flows_endpoint_lists_all_ten_flows():
     body = client.get("/api/flows").json()
     assert len(body["available_flows"]) == 10
