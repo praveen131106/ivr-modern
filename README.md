@@ -4,9 +4,9 @@
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.100%2B-009688.svg)](https://fastapi.tiangolo.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE.md)
-[![Tests: Passing](https://img.shields.io/badge/Tests-38%2F38%20Passed-success.svg)](#-testing)
+[![Tests: Passing](https://img.shields.io/badge/Tests-39%2F39%20Passed-success.svg)](#-testing)
 
-A complete, production-ready **Conversational IVR Modernization Framework** designed to transform traditional DTMF (keypad-only) telephony IVR systems into an AI-driven, speech-enabled conversational assistant for train enquiry and passenger support services.
+A **Conversational IVR Modernization** prototype, built during the Infosys Springboard virtual internship and designed to transform traditional DTMF (keypad-only) telephony IVR systems into an AI-driven, speech-enabled conversational assistant for train enquiry and passenger support services.
 
 ---
 
@@ -17,6 +17,8 @@ A complete, production-ready **Conversational IVR Modernization Framework** desi
 - 📊 **Flows API Endpoint**: [https://ivr-modern.vercel.app/api/flows](https://ivr-modern.vercel.app/api/flows)
 
 ---
+
+> Train, fare, seat and PNR data is a **realistic mock**: no live railway API is connected, and bookings are not real.
 
 ## 📸 Screenshots
 
@@ -73,7 +75,7 @@ This project **modernizes legacy IVR architectures** by introducing:
   - 🚉 Trains Between Stations Search
   - 🎧 Customer Support Agent Handoff
 - 📊 **Session & Call Logging**: In-memory session handling with persistent JSON call transcript generation (`backend/logs/` or `/tmp/logs`).
-- 🧪 **100% Verified Test Suite**: Automated Pytest unit test coverage for FastAPI endpoints, health checks, and state transitions.
+- 🧪 **Automated Test Suite**: Pytest tests for FastAPI endpoints, health checks, and state transitions.
 
 ---
 
@@ -129,10 +131,10 @@ Run all unit tests:
 python -m pytest -v
 ```
 
-The suite has **38 tests**: API endpoints, flow manager unit tests, and `test_conversations.py`, which drives full caller journeys (1-shot booking, keypad validation, `*`/`0` navigation, PNR/cancellation linkage, signed-token session restore across simulated serverless instances, tamper rejection, Gemini fallback with a mocked client).
+The suite has **39 tests**: API endpoints, flow manager unit tests, and `test_conversations.py`, which drives full caller journeys (1-shot booking, keypad validation, `*`/`0` navigation, PNR/cancellation linkage, signed-token session restore across simulated serverless instances, tamper rejection, Gemini fallback with a mocked client).
 
 ```
-38 passed
+39 passed
 ```
 
 ---
